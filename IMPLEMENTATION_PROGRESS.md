@@ -4,7 +4,7 @@ Updated: 2026-10-25 (validation began 2026-10-24). Working application, real pac
 
 ## Delivered and verified
 
-The .NET 10 REST/MCP API, React UI, migrations, six-hour incremental scanner, weekly hash audit, Quick Capture, Inbox, Try Next, human-reviewed experiments, FTS search, backup/restore and two-service Compose deployment are implemented. MCP uses the official C# SDK 2.3.0 and exposes nine bounded tools, with proposals only for writes.
+The .NET 10 REST/MCP API, React UI, migrations, six-hour incremental scanner, weekly hash audit, Quick Capture, Inbox, Try Next, human-reviewed experiments, FTS search, backup/restore and two-service Compose deployment are implemented. MCP uses the official C# SDK 2.3.0 and exposes eleven bounded tools, with proposals only for writes.
 
 This session cleared earlier environment blockers and fixed actual runtime failures: Vite and nginx UTF-8 BOMs, vulnerable frontend/native SQLite dependencies, the web health probe, PowerShell smoke-test argument handling, and interrupted scan recovery. Added durable scan read checkpoints, Git metadata, project-scoped exclusion exceptions, separate identities for multiple Unreal manifests, real production migration tests, schedule/conflict/backup tests, and a self-contained browser golden journey. Current schema is 4.
 
@@ -214,6 +214,29 @@ The owner cannot keep up with the Review Queue by hand. Agents still cannot appr
 | Agent token `POST /knowledge/review-recommendations/decide` (live) | 403 as required |
 
 No model-driven reviewer session has been run yet. The workflow and a suggested prompt are in `docs/mcp.md`.
+
+### Publication and personal-stack upgrade — 2026-12-01
+
+- Applied the 2026-11-23 update on top of `46430b7` with the repository's GitHub noreply identity instead of the bundle's commit identity, so commit hashes differ from the bundle; the resulting tree was identical to the bundle before push.
+- First CI run on the update failed before e2e: `ubuntu-latest` now resolves to Ubuntu 26.04, where Playwright 1.56.1 cannot install Chromium. The job is pinned to `ubuntu-24.04`. `actions/checkout`, `setup-dotnet` and `setup-node` are updated to v7/v6/v7, which run on Node 24, removing the Node 20 deprecation warning.
+- `docs/api.md` now states schema version 5; restore accepts versions 1 through 5 (code already used `Database.SchemaVersion = 5`).
+
+| Command | Result |
+|---|---|
+| `dotnet build` / `dotnet test ProjectBrain.slnx` | PASS, 0 warnings, 65 + 45 = **110 tests** |
+| `dotnet format whitespace ProjectBrain.slnx --no-restore --verify-no-changes` | PASS |
+| `npm.cmd --prefix frontend ci`, `run build`, `test` | PASS, 5 React tests |
+| `npm.cmd --prefix frontend run e2e` | PASS, both Chromium journeys (first local e2e run of this update) |
+| `python tests/schema_test.py` | PASS, 9 tests |
+| [CI run 46760402170](https://github.com/Mad-Mange/ProjectBrain/actions/runs/46760402170) on `ubuntu-24.04` (still v4 actions) | PASS, every step including Playwright e2e, schema tests and Compose validation |
+| CI with v7/v6/v7 actions | Not yet run when this entry was written; it runs on the push that contains this entry |
+| `POST /api/v1/backups` before upgrade, downloaded to ignored `.local/backups/` | PASS, schema 4, 413,732,864 bytes, SHA-256 matched the server value |
+| `docker compose up -d --build --wait` on the personal stack | PASS. Both services healthy, `/health/ready` 200 on schema 5, automatic `projectbrain.db.before-upgrade` present in the data volume |
+| Live counts before → after migration 005 | 51 → 51 projects, 1 → 1 capture, review queue 73 → 62, `needsReview` items 34 → 23. Root available |
+| `python scripts/mcp-smoke.py` (live, agent credential in the process environment only) | PASS: initialized, listed **11 tools**, called `search_knowledge` |
+| Agent token `POST /knowledge/review-recommendations/decide` (live, dismiss of a nonexistent ID) | 403 as required |
+
+Before/after evidence: ignored `.local/upgrade-005-before.json` and `.local/upgrade-005-after.json`.
 
 ### Previously documented limits
 

@@ -46,4 +46,4 @@ Connection settings enable foreign keys, WAL and a 30-second busy timeout. Write
 Experiment runs are mutable only while accepted/running. Once completed, their result and evidence remain immutable through the API. Result review metadata is appended/recorded separately. Current validation may become stale/inconclusive without changing historical outcomes.
 
 
-003_scan_checkpoints.sql adds durable unpublished read checkpoints. 004_project_source_paths.sql distinguishes logical manifest identities from physical evidence directories. Current schema version is 4. Restore accepts versions 1 through 4 into a new destination; startup applies any pending migrations.
+003_scan_checkpoints.sql adds durable unpublished read checkpoints. 004_project_source_paths.sql distinguishes logical manifest identities from physical evidence directories. Current schema version is 5. Restore accepts versions 1 through 5 into a new destination; startup applies any pending migrations.
