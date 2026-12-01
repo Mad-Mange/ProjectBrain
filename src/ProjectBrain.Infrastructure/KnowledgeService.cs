@@ -161,11 +161,69 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
     });
     public object Review(long id, DecisionRequest input, string key) => Mutate("review:" + id, key, input, c =>
     {
-        var row = c.One("SELECT * FROM knowledge_items WHERE id=$id", ("id", id)); Rules.Version(row.L("content_version"), input.ContentVersion);
-        Rules.Choice(input.ReviewStatus, ["approved", "rejected", "deprecated"]); Rules.Required(input.Reason, 2000);
-        c.Exec("UPDATE knowledge_items SET review_status=$status,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", id), ("status", input.ReviewStatus), ("now", Now));
-        c.Exec("INSERT INTO knowledge_reviews(knowledge_id,from_state,to_state,actor,reason,timestamp_utc) VALUES($id,$old,$new,'human',$reason,$now)", ("id", id), ("old", row.S("review_status")), ("new", input.ReviewStatus), ("reason", Rules.SafeText(input.Reason)), ("now", Now));
-        db.Audit(c, "knowledge:" + id, "human", "review", row, Detail(c, id, false), Rules.SafeText(input.Reason)); return Detail(c, id, false);
+        ApplyReview(c, id, input.ContentVersion, input.ReviewStatus, input.Reason); return Detail(c, id, false);
+    });
+    private void ApplyReview(SqliteConnection c, long id, long contentVersion, string status, string reason, string? recommendationId = null)
+    {
+        var row = c.One("SELECT * FROM knowledge_items WHERE id=$id", ("id", id)); Rules.Version(row.L("content_version"), contentVersion);
+        Rules.Choice(status, ["approved", "rejected", "deprecated"]); Rules.Required(reason, 2000);
+        // A decision settles changed evidence, except approval of a tested claim: that still needs a new experiment.
+        c.Exec("UPDATE knowledge_items SET review_status=$status,needs_review=CASE WHEN $status<>'approved' OR validation_status='untested' THEN 0 ELSE needs_review END,needs_recheck=CASE WHEN $status<>'approved' OR validation_status='untested' THEN 0 ELSE needs_recheck END,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", id), ("status", status), ("now", Now));
+        c.Exec("INSERT INTO knowledge_reviews(knowledge_id,from_state,to_state,actor,reason,timestamp_utc) VALUES($id,$old,$new,'human',$reason,$now)", ("id", id), ("old", row.S("review_status")), ("new", status), ("reason", Rules.SafeText(reason)), ("now", Now));
+        db.Audit(c, "knowledge:" + id, "human", recommendationId is null ? "review" : "review_from_recommendation", row, recommendationId is null ? Detail(c, id, false) : new { recommendationId, item = Detail(c, id, false) }, Rules.SafeText(reason));
+    }
+    private const string InQueue = "(k.review_status='proposed' OR k.needs_review=1 OR k.needs_recheck=1)";
+    public object ReviewQueue(int limit = 50, bool onlyUnrecommended = false)
+    {
+        using var c = db.Open();
+        var rows = c.Rows("SELECT k.id FROM knowledge_items k WHERE " + InQueue + (onlyUnrecommended ? " AND NOT EXISTS(SELECT 1 FROM review_recommendations r WHERE r.knowledge_id=k.id AND r.status='pending' AND r.content_version=k.content_version)" : "") + " ORDER BY k.updated_utc DESC LIMIT $limit", ("limit", Math.Clamp(limit, 1, 50)));
+        return rows.Select(r => QueueEntry(c, r.L("id"))).ToArray();
+    }
+    private Dictionary<string, object?> QueueEntry(SqliteConnection c, long id)
+    {
+        var item = Detail(c, id, false);
+        var row = c.One("SELECT proposed_by,review_status,needs_review,needs_recheck,content_version FROM knowledge_items WHERE id=$id", ("id", id));
+        item["proposedBy"] = row.S("proposed_by");
+        item["queueReasons"] = new[] { row.S("review_status") == "proposed" ? "proposed" : null, row.L("needs_review") != 0 ? "evidence_changed" : null, row.L("needs_recheck") != 0 ? "recheck_requested" : null }.OfType<string>().ToArray();
+        // Only a recommendation made against the current content version is shown; any later change makes it outdated.
+        var rec = c.Rows("SELECT id,recommendation,reason,checks_json,submitted_by,created_utc FROM review_recommendations WHERE knowledge_id=$id AND status='pending' AND content_version=$version ORDER BY created_utc DESC LIMIT 1", ("id", id), ("version", row.L("content_version"))).FirstOrDefault();
+        item["recommendation"] = rec is null ? null : new { id = rec.S("id"), recommendation = rec.S("recommendation"), reason = rec.S("reason"), checks = JsonSerializer.Deserialize<string[]>(rec.S("checks_json"), Rules.Json) ?? [], submittedBy = rec.S("submitted_by"), createdUtc = rec.S("created_utc") };
+        return item;
+    }
+    public object ProposeRecommendation(RecommendationRequest input) => Mutate("agent:recommend:" + input.KnowledgeId, Rules.Required(input.ClientRecommendationId, 200), input, c =>
+    {
+        var row = c.One("SELECT * FROM knowledge_items WHERE id=$id", ("id", input.KnowledgeId));
+        if (c.Scalar("SELECT 1 FROM knowledge_items k WHERE k.id=$id AND " + InQueue, ("id", input.KnowledgeId)) is null) throw new DomainException("Item is not in the review queue.", 409);
+        Rules.Version(row.L("content_version"), input.ContentVersion); Rules.Choice(input.Recommendation, Rules.Recommendations); Rules.Required(input.Reason, 2000);
+        var checks = input.Checks ?? [];
+        if (checks.Length > 10 || checks.Any(x => string.IsNullOrWhiteSpace(x) || x.Length > 300)) throw new DomainException("Use at most 10 checks of 1–300 characters.");
+        c.Exec("UPDATE review_recommendations SET status='superseded',decided_utc=$now WHERE knowledge_id=$id AND status='pending'", ("id", input.KnowledgeId), ("now", Now));
+        var id = Rules.NewId();
+        c.Exec("INSERT INTO review_recommendations(id,knowledge_id,content_version,recommendation,reason,checks_json,submitted_by,idempotency_key,created_utc) VALUES($id,$kid,$version,$rec,$reason,$checks,'agent',$key,$now)",
+            ("id", id), ("kid", input.KnowledgeId), ("version", input.ContentVersion), ("rec", input.Recommendation), ("reason", Rules.SafeText(input.Reason)), ("checks", JsonSerializer.Serialize(checks.Select(Rules.SafeText), Rules.Json)), ("key", input.ClientRecommendationId), ("now", Now));
+        return new { recommendationId = id, knowledgeId = input.KnowledgeId, contentVersion = input.ContentVersion, recommendation = input.Recommendation, status = "pending", applied = false, requiresHumanConfirmation = true };
+    });
+    public object DecideRecommendations(RecommendationDecisionRequest input, string key) => Mutate("recommendations", key, input, c =>
+    {
+        Rules.Choice(input.Action, ["confirm", "dismiss"]);
+        if (input.RecommendationIds is not { Length: > 0 and <= 50 }) throw new DomainException("Select 1–50 recommendations.");
+        var decided = new List<object>(); var skipped = new List<object>();
+        foreach (var recId in input.RecommendationIds.Distinct())
+        {
+            var rec = c.Rows("SELECT r.*,k.content_version AS current_version FROM review_recommendations r JOIN knowledge_items k ON k.id=r.knowledge_id WHERE r.id=$id", ("id", recId)).FirstOrDefault();
+            string? skip = rec is null ? "not_found" : rec.S("status") != "pending" ? "already_decided" : rec.L("current_version") != rec.L("content_version") ? "outdated" : input.Action == "confirm" && rec.S("recommendation") == "needs_human" ? "needs_human" : null;
+            if (skip is not null || rec is null) { skipped.Add(new { recommendationId = recId, reason = skip }); continue; }
+            var kid = rec.L("knowledge_id");
+            if (input.Action == "confirm")
+            {
+                var status = rec.S("recommendation") switch { "approve" => "approved", "reject" => "rejected", _ => "deprecated" };
+                ApplyReview(c, kid, rec.L("content_version"), status, Rules.Clip("Confirmed agent recommendation (" + rec.S("recommendation") + "): " + rec.S("reason"), 2000), recId);
+            }
+            c.Exec("UPDATE review_recommendations SET status=$status,decided_utc=$now WHERE id=$id", ("id", recId), ("status", input.Action == "confirm" ? "confirmed" : "dismissed"), ("now", Now));
+            db.Audit(c, "knowledge:" + kid, "human", input.Action + "_recommendation", null, new { recommendationId = recId, recommendation = rec.S("recommendation") });
+            decided.Add(new { recommendationId = recId, knowledgeId = kid });
+        }
+        return new { action = input.Action, decided, skipped };
     });
     public object Plan(long id, PlanRequest input, string key) => Mutate("plan:" + id, key, input, c =>
     {

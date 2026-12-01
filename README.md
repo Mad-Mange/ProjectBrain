@@ -142,6 +142,7 @@ An agent can search existing knowledge even when its current project is outside 
 | Search and inspect knowledge | `search_knowledge`, `find_similar_solutions`, `get_knowledge_item` |
 | Inspect previous projects | `get_project_profile`, `list_analysis_candidates`, `get_project_analysis_context` |
 | Find planned ideas | `list_try_next` |
+| Pre-review the Review Queue | `list_review_queue`, `propose_review_recommendation` (advisory; you confirm in the UI) |
 | Submit for human review | `propose_knowledge`, `propose_experiment_result` |
 
 Reads include provenance and trust statuses, with a 16,000-character response ceiling. Read-only tools are marked accordingly; proposals do not approve or verify knowledge.

@@ -17,6 +17,8 @@ export async function download(path:string,filename:string) {
 }
 export type Evidence={projectId:string;relativePath:string;fileSha256?:string;note?:string;stale?:number};
 export type Knowledge={id:number;title:string;summary:string;body?:string;kind:string;reviewStatus:string;validationStatus:string;intentFlag:string;confidence:string;needsReview:boolean;isVerified:boolean;contentVersion:number;projectId:string|null;tags:string[];evidence:Evidence[];sourceUnavailable?:boolean;capture?:{id:string;originalText:string;sourceUrl:string|null};relations?:{knowledgeId:number;relationType:string}[]};
+export type Recommendation={id:string;recommendation:'approve'|'reject'|'deprecate'|'needs_human';reason:string;checks:string[];submittedBy:string;createdUtc:string};
+export type QueueItem=Knowledge&{proposedBy?:string;queueReasons?:string[];recommendation?:Recommendation|null};
 export type Project={id:string;name:string;kind:string;relativePath:string;status:string;revision:number};
 export type Root={id:string;alias:string;availability:string;lastSuccessUtc:string|null;nextScanUtc:string|null;enabled:number;contentVersion:number};
 export type Job={id:string;status:string;mode:string;countsJson:string;errorSummary:string|null};

@@ -185,6 +185,36 @@ Real-library verification is complete: the API lists 25 indexed projects; an FTS
 - Verified the exact README and both images through unauthenticated public requests and checked the rendered GitHub page in Chromium. Local publication evidence is in ignored `.local/github-publication.json` and `.local/github-readme.png`.
 - [First GitHub Actions run](https://github.com/Mad-Mange/ProjectBrain/actions/runs/40237162079): **PASS** on Ubuntu, including restore/build, all 108 .NET tests, frontend build and 3 React tests, both Playwright journeys, 8 SQLite schema checks, and Compose configuration validation. Full container startup/restart tests remain separately verified by the earlier Docker Desktop smoke run.
 
+### AI pre-review of the Review Queue — 2026-11-23
+
+The owner cannot keep up with the Review Queue by hand. Agents still cannot approve anything. An agent pre-reviews items, and the human confirms its recommendations in batches. Acceptance tests A13 and A14 ("humans alone approve outcomes") still hold.
+
+- **Root cause of queue noise:** a scan that changes an evidence file marks the scanner's draft project profile `needs_review`, then regenerates that same profile in the same transaction without clearing the flag. All 6 live queue items were this noise.
+  - `ScanEngine.ProfileKnowledge` now clears the flag for regenerated untested drafts.
+  - Migration `005_review_recommendations.sql` clears existing noise once, with an audit row per item. Reviewed, tested, human-authored or unavailable-project items keep their flags.
+- **Review now settles the queue:** before this change, a decided item stayed in the queue forever. Reject and deprecate now clear `needs_review`/`needs_recheck`, and so does approving an untested item. Approving a tested item with changed evidence keeps the flag, because that still needs a new experiment.
+- **New `review_recommendations` table and service methods:**
+  - `ReviewQueue` returns `proposedBy`, `queueReasons` and the current recommendation for each item.
+  - `ProposeRecommendation` accepts approve, reject, deprecate or needs_human with a reason and checks. It is agent-audited, idempotent, bound to the item's current `contentVersion`, and supersedes older pending recommendations for the same item.
+  - `DecideRecommendations` handles human batch confirm or dismiss. Confirmation goes through the normal human review path and is audited as `review_from_recommendation`. It skips items that are outdated, already decided, not found or `needs_human`. It never touches validation, so it cannot produce Tested & Works.
+- **MCP:** added `list_review_queue` (read-only) and `propose_review_recommendation` (proposal-only write), for 11 tools in total. The server instructions and the global agent rules are updated, and the Codex read-only smoke disables the new write tool.
+- **REST:** `GET /knowledge/review-queue` returns the enriched entries. The new `POST /knowledge/review-recommendations/decide` is human-only; the agent token receives 403.
+- **UI:** the Review Queue shows queue reasons, provenance and the agent recommendation with its reason and checks. A batch bar offers **Select all ready**, **Confirm selected** and **Dismiss selected**, with a notice listing skipped items. Experiment result proposals keep their separate evidence review.
+- **Known limitation:** all agents share one agent token, so the API cannot stop the same agent from recommending its own proposal. The docs tell users to run the reviewer in a separate session.
+
+| Command | Result |
+|---|---|
+| `dotnet test ProjectBrain.slnx` | PASS, 65 domain + 45 integration/service/HTTP = **110 tests**. New: regenerated profile leaves the queue while a reviewed profile with changed evidence stays; recommendation lifecycle (409 outside the queue, idempotent retry, advisory only, outdated, needs_human, not_found, already_decided, key reuse returns 409, audit actor); MCP lists and calls the new tools; agent token gets 403 on decide |
+| `npm.cmd --prefix frontend test` | PASS, 5 React tests (new: batch confirms only ready items and reports skipped ones; inert hostile reason text; no batch bar without recommendations) |
+| `npm.cmd --prefix frontend run build` | PASS |
+| `python tests/schema_test.py` | PASS, 9 tests (new: migration 005 clears only regenerated scanner-draft flags and audits them) |
+| `dotnet format whitespace ProjectBrain.slnx --no-restore --verify-no-changes`; `git diff --check` | PASS |
+| `docker compose up -d --build` on the personal stack | PASS. API healthy, a pre-upgrade backup was created, and the live queue went from **6 to 0** with 6 `clear_regenerated_profile_flag` audit rows. Web returns 200 |
+| `python scripts/mcp-smoke.py` (live, agent credential in the process environment only) | PASS: initialized, listed 11 tools, called `search_knowledge` |
+| Agent token `POST /knowledge/review-recommendations/decide` (live) | 403 as required |
+
+No model-driven reviewer session has been run yet. The workflow and a suggested prompt are in `docs/mcp.md`.
+
 ### Previously documented limits
 
 - PB-505 / A23: actual Copilot/Claude sessions remain unverified. Codex and A26 pass through a real new-project model session; instruction adherence can still vary by model/task.

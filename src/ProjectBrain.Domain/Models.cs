@@ -11,6 +11,7 @@ public static partial class Rules
     public static readonly string[] Intents = ["none", "explore", "try_next", "reuse_when_relevant"];
     public static readonly string[] Validations = ["untested", "planned", "running", "passed", "failed", "inconclusive", "stale"];
     public static readonly string[] Outcomes = ["passed", "failed", "inconclusive"];
+    public static readonly string[] Recommendations = ["approve", "reject", "deprecate", "needs_human"];
     public static string Choice(string value, string[] allowed) => allowed.Contains(value) ? value : throw new DomainException("Invalid enum value.");
     public static string Required(string? value, int max = 65536)
     {
@@ -51,3 +52,5 @@ public record ScanSettings(double IntervalHours = 6, int AuditDays = 7, bool Pau
 
 
 public record ResolveValidationRequest(long ContentVersion, string ExperimentId, string Reason, bool EvidenceChecked);
+public record RecommendationRequest(long KnowledgeId, long ContentVersion, string Recommendation, string Reason, string ClientRecommendationId, string[]? Checks = null);
+public record RecommendationDecisionRequest(string Action, string[] RecommendationIds);

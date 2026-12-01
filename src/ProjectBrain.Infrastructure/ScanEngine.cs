@@ -339,7 +339,11 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
             c.Exec("INSERT INTO knowledge_items(kind,title,summary,body_md,state,proposed_by,project_id,created_utc,updated_utc) VALUES('project_profile',$title,$summary,$body,'discovered','scanner',$project,$now,$now)", ("title", Rules.SafeText(name)), ("summary", summary), ("body", body), ("project", project), ("now", Now));
             id = Convert.ToInt64(c.Scalar("SELECT last_insert_rowid()"));
         }
-        else { id = old.L("id"); c.Exec("UPDATE knowledge_items SET summary=$summary,body_md=$body,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", id), ("summary", summary), ("body", body), ("now", Now)); }
+        else
+        {
+            // The draft is rebuilt from current files, so a stale flag set earlier in this scan no longer applies. Tested drafts keep it.
+            id = old.L("id"); c.Exec("UPDATE knowledge_items SET summary=$summary,body_md=$body,needs_review=CASE WHEN validation_status='untested' THEN 0 ELSE needs_review END,needs_recheck=CASE WHEN validation_status='untested' THEN 0 ELSE needs_recheck END,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", id), ("summary", summary), ("body", body), ("now", Now));
+        }
         c.Exec("INSERT OR IGNORE INTO knowledge_tags VALUES($id,$tag)", ("id", id), ("tag", kind));
         foreach (var f in files.Where(f => f.Hash is not null).Take(10))
             if (c.Scalar("SELECT id FROM knowledge_evidence WHERE knowledge_id=$id AND rel_path=$path AND file_sha256=$hash", ("id", id), ("path", f.RelativePath), ("hash", f.Hash)) is null)

@@ -43,10 +43,8 @@ public static class ApiRoutes
             return s.Search(new SearchRequest(Value("q") ?? "", Value("kind"), Value("reviewStatus"), Value("validationStatus"), Value("intentFlag"), Value("tag"), Value("projectId"), bool.TryParse(q["needsReview"], out var needs) ? needs : null, limit == 0 ? 20 : limit, page == 0 ? 1 : page));
         });
         api.MapGet("/knowledge/try-next", (KnowledgeService s) => s.Search(new SearchRequest(IntentFlag: "try_next")));
-        api.MapGet("/knowledge/review-queue", (Database db, KnowledgeService s) =>
-        {
-            using var c = db.Open(); return c.Rows("SELECT id FROM knowledge_items WHERE review_status='proposed' OR needs_review=1 OR needs_recheck=1 ORDER BY updated_utc DESC LIMIT 50").Select(r => s.Detail(c, r.L("id"), false)).ToArray();
-        });
+        api.MapGet("/knowledge/review-queue", (KnowledgeService s) => s.ReviewQueue());
+        api.MapPost("/knowledge/review-recommendations/decide", (RecommendationDecisionRequest input, HttpContext ctx, KnowledgeService s) => s.DecideRecommendations(input, Key(ctx)));
         api.MapGet("/knowledge/{id:long}", (long id, KnowledgeService s) => s.Get(id));
         api.MapPatch("/knowledge/{id:long}", (long id, EditRequest input, HttpContext ctx, KnowledgeService s) => s.Edit(id, input, Key(ctx)));
         api.MapPost("/knowledge/proposals", (ProposalRequest input, KnowledgeService s) => Results.Created("/api/v1/knowledge/review-queue", s.Propose(input)));

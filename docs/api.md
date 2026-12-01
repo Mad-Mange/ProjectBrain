@@ -14,9 +14,10 @@ Human knowledge edits, review, intent, plans, experiment transitions, relation w
 | POST /scans; GET /scans; GET /scans/{id}; POST /scans/{id}/cancel | Queued incremental/full_audit scan jobs |
 | POST /captures; GET /captures; GET/PATCH /captures/{id} | Raw capture, Inbox, metadata revisions |
 | POST /captures/{id}/suggest; GET /captures/{id}/similar | Deterministic duplicate suggestions, no merge |
-| GET /knowledge/search, /knowledge/try-next, /knowledge/review-queue | FTS and lifecycle filters |
+| GET /knowledge/search, /knowledge/try-next, /knowledge/review-queue | FTS and lifecycle filters. Queue entries add proposedBy, queueReasons and the current advisory recommendation |
 | GET/PATCH /knowledge/{id}; POST /knowledge/proposals | Detail, human edits and agent proposals |
-| POST /knowledge/{id}/review; PATCH /knowledge/{id}/intent | Human review and intent |
+| POST /knowledge/{id}/review; PATCH /knowledge/{id}/intent | Human review and intent. Reject/deprecate, or approval of an untested item, clears needsReview/needsRecheck |
+| POST /knowledge/review-recommendations/decide | Human batch `confirm`/`dismiss` of 1–50 agent recommendations. Returns decided and skipped (not_found, already_decided, outdated, needs_human) |
 | POST /knowledge/{id}/experiments; GET /knowledge/{id}/experiments | Accepted plans and history |
 | GET /experiments; PATCH /experiments/{id} | List, start or cancel |
 | POST /experiments/{id}/result-proposals | Pending result with indexed test/log evidence |
@@ -37,6 +38,8 @@ Evidence must reference a known project ID and project-relative indexed text pat
 001_initial.sql creates roots, jobs, stable project IDs, cached file extracts, revision snapshots, changes, base knowledge, tags, relations, evidence, reviews, audit, settings, retry receipts and FTS5.
 
 002_quick_capture_and_experiments.sql adapts the supplied v2 migration: independent axes, immutable raw captures, experiment plans, result proposals and historical activity. Old state=verified becomes approved/untested with needs_recheck, never automatically passed.
+
+005_review_recommendations.sql adds advisory agent review recommendations, each bound to one content version. It also clears needs_review/needs_recheck, with an audit row, on scanner-owned draft, untested project profiles of available projects. The scanner rebuilds those profiles from current files, so the flag was queue noise. Reviewed, tested, human or unavailable-project items keep their flags.
 
 Connection settings enable foreign keys, WAL and a 30-second busy timeout. Writers are serialized in process, with BEGIN IMMEDIATE transactions. FTS updates share their knowledge mutation transaction. File extracts are cached in file_index; component lists are in immutable project profile snapshots.
 

@@ -47,7 +47,7 @@ Inspect one relevant project profile if available. Clearly distinguish static ob
 Answer briefly and never display credentials."""
 command = [executable, "exec", "--ephemeral", "--json", "--color", "never", "--sandbox", "read-only",
            "--skip-git-repo-check", "--cd", str(project), "--output-last-message", str(evidence / "answer.txt"),
-           "-c", "mcp_servers.projectbrain.disabled_tools=['propose_knowledge','propose_experiment_result']"]
+           "-c", "mcp_servers.projectbrain.disabled_tools=['propose_knowledge','propose_experiment_result','propose_review_recommendation']"]
 for name in config.get("mcp_servers", {}):
     if name != "projectbrain":
         command.extend(["-c", f"mcp_servers.{name}.enabled=false"])

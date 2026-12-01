@@ -53,6 +53,8 @@ public sealed class HttpTests : IDisposable
         client.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString("N"));
         var response = await client.PostAsJsonAsync("/api/v1/knowledge/1/review", new { contentVersion = 1, reviewStatus = "approved", reason = "self approval" });
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        response = await client.PostAsJsonAsync("/api/v1/knowledge/review-recommendations/decide", new { action = "confirm", recommendationIds = new[] { "any" } });
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
     [Fact]
     public async Task CaptureRoundtripAndUnknownVerificationFieldRejected()
@@ -92,6 +94,20 @@ public sealed class HttpTests : IDisposable
         }
         var proposed = await Rpc(new { jsonrpc = "2.0", id = 3, method = "tools/call", @params = new { name = "propose_knowledge", arguments = new { kind = "lesson_learned", title = "Synthetic MCP lesson", summary = "A reusable observation", body = "Synthetic evidence still needs review", clientProposalId = "mcp-http-test" } } }); Assert.Contains("proposed", proposed);
         var searched = await Rpc(new { jsonrpc = "2.0", id = 4, method = "tools/call", @params = new { name = "search_knowledge", arguments = new { query = "Synthetic", statusFilter = "all" } } }); Assert.Contains("Synthetic MCP lesson", searched);
+        Assert.Contains("list_review_queue", tools); Assert.Contains("propose_review_recommendation", tools);
+        static JsonElement ToolData(string raw)
+        {
+            var json = raw.StartsWith("data:", StringComparison.Ordinal) || raw.Contains("\ndata:", StringComparison.Ordinal) ? raw.Split('\n').First(line => line.StartsWith("data:", StringComparison.Ordinal))[5..].Trim() : raw;
+            using var envelope = JsonDocument.Parse(json);
+            using var payload = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!);
+            return payload.RootElement.GetProperty("data").Clone();
+        }
+        var queued = ToolData(await Rpc(new { jsonrpc = "2.0", id = 5, method = "tools/call", @params = new { name = "list_review_queue", arguments = new { onlyUnrecommended = true } } }))
+            .EnumerateArray().First(e => e.GetProperty("title").GetString() == "Synthetic MCP lesson");
+        var id = queued.GetProperty("id").GetInt64();
+        var recommended = ToolData(await Rpc(new { jsonrpc = "2.0", id = 6, method = "tools/call", @params = new { name = "propose_review_recommendation", arguments = new { knowledgeId = id, contentVersion = queued.GetProperty("contentVersion").GetInt64(), recommendation = "approve", reason = "Synthetic body is consistent", clientRecommendationId = "mcp-rec-test", checks = new[] { "Read the item" } } } }));
+        Assert.False(recommended.GetProperty("applied").GetBoolean()); Assert.True(recommended.GetProperty("requiresHumanConfirmation").GetBoolean());
+        Assert.Equal("proposed", (await client.GetFromJsonAsync<JsonElement>("/api/v1/knowledge/" + id)).GetProperty("reviewStatus").GetString());
     }
 }
 
