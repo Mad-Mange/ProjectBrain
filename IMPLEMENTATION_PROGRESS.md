@@ -79,7 +79,7 @@ DONE means implemented and validated at the indicated boundary. The client-sessi
 | PB-502 | DONE | Nine tool schemas, search/profile/analysis/Try Next tools |
 | PB-503 | DONE | Real MCP proposals; no approval/verification tool exposed |
 | PB-504 | DONE | Shared auth, input validation, redaction, bounded output and evidence checks |
-| PB-505 | IN_PROGRESS | Codex user-global connection/instructions and real new-project agent retrieval PASS; Copilot/Claude templates and installed syntax checked, actual sessions remain untested |
+| PB-505 | IN_PROGRESS | Codex and Claude Code user-global connection/instructions and real new-project agent retrieval PASS; Copilot templates and installed syntax checked, actual sessions remain untested |
 | PB-506 | DONE | Candidate/context/proposal tools and retrospective instructions; model-driven curation is user-owned |
 | PB-601 | DONE | Real online backup, restore command, provider reopen with captures/outcomes |
 | PB-602 | DONE | Settings, source onboarding, scan history, diagnostics and activity |
@@ -112,7 +112,7 @@ DONE means implemented and validated at the indicated boundary. The client-sessi
 | A20 | PASS | Docker captures and complete experiment histories survive restart; real provider backup retains notes and outcomes |
 | A21 | PASS | Missing token 401, agent review 403, Host/Origin checks; memory-only UI credential |
 | A22 | PASS | Enum/version/size/path/hash boundaries and SQLite constraints |
-| A23 | PARTIAL | Codex real model-driven search/profile calls PASS through global configuration; Copilot/Claude actual sessions remain untested |
+| A23 | PARTIAL | Codex and Claude Code real model-driven search/profile calls PASS through global configuration; Copilot actual sessions remain untested |
 | A24 | PASS | Entire local and Docker journey uses no LLM/provider key |
 | A25 | PASS | Bounded scan preserves old inventory; durable byte-budget retry; no production-scale throughput claim |
 | A26 | PASS | New empty project inherited user-global Codex MCP/instructions, searched real records and read a profile; no project-local config, files or shell commands |
@@ -229,7 +229,7 @@ No model-driven reviewer session has been run yet. The workflow and a suggested 
 | `npm.cmd --prefix frontend run e2e` | PASS, both Chromium journeys (first local e2e run of this update) |
 | `python tests/schema_test.py` | PASS, 9 tests |
 | [CI run 46760402170](https://github.com/Mad-Mange/ProjectBrain/actions/runs/46760402170) on `ubuntu-24.04` (still v4 actions) | PASS, every step including Playwright e2e, schema tests and Compose validation |
-| CI with v7/v6/v7 actions | Not yet run when this entry was written; it runs on the push that contains this entry |
+| [CI run 46763056954](https://github.com/Mad-Mange/ProjectBrain/actions/runs/46763056954) with v7/v6/v7 actions | PASS, every step, no Node 20 annotation |
 | `POST /api/v1/backups` before upgrade, downloaded to ignored `.local/backups/` | PASS, schema 4, 413,732,864 bytes, SHA-256 matched the server value |
 | `docker compose up -d --build --wait` on the personal stack | PASS. Both services healthy, `/health/ready` 200 on schema 5, automatic `projectbrain.db.before-upgrade` present in the data volume |
 | Live counts before → after migration 005 | 51 → 51 projects, 1 → 1 capture, review queue 73 → 62, `needsReview` items 34 → 23. Root available |
@@ -238,9 +238,28 @@ No model-driven reviewer session has been run yet. The workflow and a suggested 
 
 Before/after evidence: ignored `.local/upgrade-005-before.json` and `.local/upgrade-005-after.json`.
 
+### Claude Code onboarding and BOM-safe manifest parsing — 2026-12-02
+
+- **PB-505 / A23 / A26 for Claude Code:** added `scripts/claude-onboarding-smoke.py`, the Claude Code counterpart of the Codex check. It runs one non-persistent `claude -p` session in a new empty temporary folder. Only user-scope settings are loaded: the user-scope `projectbrain` HTTP entry, with the agent token as an environment reference, and `~/.claude/CLAUDE.md`, which imports the marked global block via `@~/.codex/AGENTS.md`. Shell, write, web, subagent and proposal tools are removed. The prompt is identical to the Codex check and does not name ProjectBrain.
+- **Actual result PASS** (Claude Code 2.1.334, `claude-opus-5-5`, 8 turns). The session made 4 × `search_knowledge` (trusted first, then `statusFilter=all`/`includeIdeas`), 1 × `find_similar_solutions` and 1 × `get_project_profile`. It cited IDs with separate review/validation/isVerified values, called the profile a static observation, and flagged stale evidence, `needsReview` and unavailable sources. No project files and no forbidden tool uses. The API log shows exactly these six completed calls. Evidence: `.local/claude-onboarding-8c340274eb/` and `.local/claude-onboarding-latest.json`. Copilot remains unverified, so PB-505 stays IN_PROGRESS and A23 PARTIAL.
+- **Bug found by that session:** the ProjectBrain profile showed `[Malformed metadata; no semantic inference]` for a valid `ProjectBrain.Application.csproj`. The scanner decoded bytes with `Encoding.UTF8.GetString`, which keeps a UTF-8 byte order mark as U+FEFF, and `XmlReader`/`JsonDocument` then reject the text. Visual Studio writes many `.csproj` files with a BOM. A read-only query of the 2026-12-01 backup found **130** affected manifest rows (127 `.csproj`, 2 `.json`, 1 `.uproject`) in **16** projects.
+- **Fix:** `Extractor` strips a leading BOM and declares `ParserVersion = 2`. The scanner uses that constant instead of the hard-coded `1`, stores it in checkpoints and `file_index`, writes back rows whose bytes are unchanged but were re-extracted, and regenerates a profile only when a manifest's extract actually changed. Unchanged hashes create no change events or stale evidence. The rules for human-reviewed profiles and draft flags are unchanged. `docs/operations.md` documents the one-time re-read after a parser upgrade.
+
+| Command | Result |
+|---|---|
+| New `ByteOrderMarkDoesNotMakeManifestsMalformed` (csproj, package.json) before the fix | FAIL ×2, reproducing the bug |
+| `dotnet test ProjectBrain.slnx` after the fix | PASS, 67 domain + 46 integration = **113 tests** |
+| New `ParserUpgradeRefreshesByteOrderMarkManifestWithoutChangeEvents` with the write-back disabled | FAIL, so the test detects the missing refresh |
+| `dotnet format whitespace ... --verify-no-changes`; `python tests/schema_test.py`; `git diff --check` | PASS; 9 tests; PASS |
+| `docker compose up -d --build --wait` on the personal stack | PASS, both services healthy |
+| Refresh scan `086b23c1…` (incremental, first with parser 2) | Succeeded in 47.5 min: 36,956 files hashed, 500 MB read. Visible malformed profile components **105 → 0**. 16 new revisions: 14 parser refreshes with no change events (including Madlands, whose 12 BOM manifests were outside the 30 profile components) and real edits in ProjectBrain, backend and FamilyRootsAI (17 events). No profile entered the review queue; the only queue addition was an unrelated agent proposal |
+| Verification scan `4b8e8cf2…` (incremental) | Succeeded in 20 min: 913 files hashed, 13 MB read, back to the normal rate. Malformed components stay 0. All 5 revision changes have matching real change events |
+
+Per-project evidence: ignored `.local/parser-v2-before.json`, `parser-v2-after-first.json` and `parser-v2-verify.json`.
+
 ### Previously documented limits
 
-- PB-505 / A23: actual Copilot/Claude sessions remain unverified. Codex and A26 pass through a real new-project model session; instruction adherence can still vary by model/task.
+- PB-505 / A23: actual Copilot sessions remain unverified. Codex, Claude Code and A26 pass through a real new-project model session; instruction adherence can still vary by model/task.
 - Retries repeat directory traversal, reuse noncritical read checkpoints, and publish only complete inventories. File/depth limits require raising settings; audit mode deliberately rereads all content. Large-library throughput has not been benchmarked.
 - Git worktree redirects are intentionally not followed. Binary engine assets remain metadata-only, as required. Shared-folder Unreal source is attributed to each manifest, not inferred to belong exclusively to one.
 - Ambiguous project moves are retained for review without merging; a dedicated identity-resolution screen is not implemented. Markdown import/semantic embeddings and external enrichment remain outside the core workflow.

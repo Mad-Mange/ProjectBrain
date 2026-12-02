@@ -27,6 +27,11 @@ public sealed class ExtractorTests
         var output = Extractor.Extract("package.json", "{\"dependencies\":{\"react\":\"19.2.0\"},\"scripts\":{\"postinstall\":\"malicious-command\"}}");
         Assert.Contains("react", output); Assert.Contains("postinstall", output); Assert.DoesNotContain("malicious-command", output);
     }
+    [Theory]
+    [InlineData("App.csproj", "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>", "TargetFramework: net10.0")]
+    [InlineData("package.json", "{\"dependencies\":{\"react\":\"19.2.0\"}}", "Dependency react")]
+    public void ByteOrderMarkDoesNotMakeManifestsMalformed(string path, string text, string expected) =>
+        Assert.Contains(expected, Extractor.Extract(path, System.Text.Encoding.UTF8.GetString([.. System.Text.Encoding.UTF8.GetPreamble(), .. System.Text.Encoding.UTF8.GetBytes(text)])));
     [Fact] public void DotnetMetadataRejectsExternalEntities() => Assert.Contains("Malformed", Extractor.Extract("app.csproj", "<!DOCTYPE a [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><Project>&x;</Project>"));
     [Fact] public void EnvironmentExampleRetainsNamesOnly() => Assert.Equal("Environment variable names: DEMO_SETTING", Extractor.Extract(".env.example", "DEMO_SETTING=do-not-store-this"));
     [Fact]

@@ -81,6 +81,29 @@ public sealed class ServiceTests
         Assert.Equal(1, Convert.ToInt64(c.Scalar("SELECT count(*) FROM change_events WHERE event_type='file_removed'")));
     }
     [Fact]
+    public async Task ParserUpgradeRefreshesByteOrderMarkManifestWithoutChangeEvents()
+    {
+        using var w = new TestWorkspace(); var manifest = Path.Combine(w.Sources, "App/App.csproj"); Directory.CreateDirectory(Path.GetDirectoryName(manifest)!);
+        System.IO.File.WriteAllText(manifest, "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>", new System.Text.UTF8Encoding(true));
+        w.File("App/Core.cs", "class Core { }"); w.File("Other/pyproject.toml", "[project]\nname='other'");
+        var root = w.Root(); await w.Scan(root);
+        using var c = w.Db.Open(); const string appExtract = "SELECT f.extract FROM file_index f JOIN projects p ON p.id=f.project_id WHERE p.name='App' AND f.rel_path='App.csproj'";
+        Assert.Contains("TargetFramework: net10.0", (string)c.Scalar(appExtract)!);
+        // Rows written by parser version 1 kept the byte order mark, so the manifest was recorded as malformed.
+        c.Exec("UPDATE file_index SET parser_version=1"); c.Exec("UPDATE file_index SET extract='[Malformed metadata; no semantic inference]' WHERE rel_path='App.csproj'");
+        string Revisions() => string.Join(",", c.Rows("SELECT name,revision FROM projects ORDER BY name").Select(r => r.S("name") + r.L("revision")));
+        var events = Convert.ToInt64(c.Scalar("SELECT count(*) FROM change_events")); Assert.Equal("App1,Other1", Revisions());
+        await w.Scan(root);
+        Assert.Equal(events, Convert.ToInt64(c.Scalar("SELECT count(*) FROM change_events")));
+        Assert.Contains("TargetFramework: net10.0", (string)c.Scalar(appExtract)!);
+        Assert.Equal(0L, c.Scalar("SELECT count(*) FROM file_index WHERE parser_version<>$v", ("v", Extractor.ParserVersion)));
+        Assert.Equal("App2,Other1", Revisions());
+        Assert.Contains("TargetFramework: net10.0", (string)c.Scalar("SELECT profile_json FROM projects WHERE name='App'")!);
+        Assert.Equal(0L, c.Scalar("SELECT count(*) FROM knowledge_items WHERE kind='project_profile' AND (needs_review=1 OR needs_recheck=1)"));
+        await w.Scan(root); await w.Scan(root, "full_audit");
+        Assert.Equal("App2,Other1", Revisions()); Assert.Equal(events, Convert.ToInt64(c.Scalar("SELECT count(*) FROM change_events")));
+    }
+    [Fact]
     public async Task FullAuditFindsSameSizeSameTimestampChange()
     {
         using var w = new TestWorkspace(); w.File("App/core.cs", "class A {}"); var root = w.Root(); await w.Scan(root);

@@ -147,7 +147,7 @@ An agent can search existing knowledge even when its current project is outside 
 
 Reads include provenance and trust statuses, with a 16,000-character response ceiling. Read-only tools are marked accordingly; proposals do not approve or verify knowledge.
 
-The [MCP guide](docs/mcp.md) also includes **GitHub Copilot CLI, VS Code, and Claude Code** configuration. Codex has been tested through a real model session in a new empty project. The other clients have setup templates and checked CLI syntax; their actual agent sessions remain unverified.
+The [MCP guide](docs/mcp.md) also includes **GitHub Copilot CLI, VS Code, and Claude Code** configuration. Codex and Claude Code have been tested through a real model session in a new empty project. Copilot has setup templates and checked CLI syntax; its actual agent sessions remain unverified.
 
 ## How it works
 

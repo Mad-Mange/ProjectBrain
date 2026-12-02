@@ -65,7 +65,9 @@ claude mcp add --transport http --scope user projectbrain http://127.0.0.1:4317/
 claude mcp list
 ```
 
-Ensure the client process has the variable. The [JSON template](mcp/claude-code.json) shows the equivalent entry. Append retrieval instructions to personal `~/.claude/CLAUDE.md`. [Claude's documentation](https://code.claude.com/docs/en/mcp) describes variable expansion in headers and user scope. This command was not executed to modify your home configuration; only its help was checked.
+Ensure the client process has the variable. The [JSON template](mcp/claude-code.json) shows the equivalent entry. Append retrieval instructions to personal `~/.claude/CLAUDE.md`; if Codex is already set up, the single line `@~/.codex/AGENTS.md` imports the same global block. [Claude's documentation](https://code.claude.com/docs/en/mcp) describes variable expansion in headers and user scope.
+
+To check discovery from a new empty project, run `python scripts/claude-onboarding-smoke.py`. It uses your Claude Code login for one non-persistent session in a fresh temporary folder, loads only user-scope settings, and removes shell, write and proposal tools. The prompt does not name ProjectBrain. It passes only if the session retrieves real records with their review/validation status, creates no files and uses no forbidden tool. Evidence goes to ignored `.local/claude-onboarding-*`.
 
 Claude selected as a model inside Copilot uses Copilot's MCP connection, not standalone Claude Code settings.
 
@@ -96,7 +98,7 @@ Before significant architecture or implementation decisions, call ProjectBrain `
 
 To appear in the inventory, a project must live beneath an approved mounted root and contain files the scanner recognizes. New folders beneath your configured `PROJECTS_ROOT` appear after **Scan Changed** or the next six-hour scan. MCP tools can then find and inspect the indexed profile from any connected project.
 
-The real Streamable HTTP probe and browser experiment journey pass against Docker. Codex user-global onboarding now passes A26 through a real model session in a new project; the API logs contain its search/profile calls. Copilot CLI/VS Code and Claude Code have templates and checked installed CLI syntax, but their actual model sessions have not been exercised, so A23 remains PARTIAL across all listed clients.
+The real Streamable HTTP probe and browser experiment journey pass against Docker. Codex and Claude Code user-global onboarding both pass through a real model session in a new empty project; the API logs contain their search/profile calls. Copilot CLI/VS Code have templates and checked installed CLI syntax, but their actual model sessions have not been exercised, so A23 remains PARTIAL for Copilot only.
 
 ## AI pre-review of the Review Queue
 

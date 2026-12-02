@@ -7,8 +7,12 @@ namespace ProjectBrain.Infrastructure;
 
 public static class Extractor
 {
+    // Stored per indexed file; raising it makes the next scan re-extract unchanged files once.
+    // 2: a leading UTF-8 byte order mark no longer makes XML/JSON manifests malformed.
+    public const int ParserVersion = 2;
     public static string Extract(string path, string text)
     {
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
         var name = Path.GetFileName(path).ToLowerInvariant(); var ext = Path.GetExtension(path).ToLowerInvariant();
         try
         {

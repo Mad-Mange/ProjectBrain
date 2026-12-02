@@ -148,13 +148,13 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
                 var info = new FileInfo(absolute); var size = info.Length; var mtime = info.LastWriteTimeUtc.Ticks; known.TryGetValue(relative, out var prior);
                 // Retry only unchanged noncritical text. Audits always read bytes again.
                 if (job.S("mode") != "full_audit" && !SourceSafety.Critical(relative) && size <= settings.MaxTextBytes && checkpoints.TryGetValue(relative, out var checkpoint)
-                    && checkpoint.L("bytes") == size && checkpoint.L("mtime") == mtime && checkpoint.L("parser_version") == 1)
+                    && checkpoint.L("bytes") == size && checkpoint.L("mtime") == mtime && checkpoint.L("parser_version") == Extractor.ParserVersion)
                 {
                     prior = new Dictionary<string, object?>(checkpoint) { ["removed"] = 0 };
                     resumed++;
                 }
                 var projectPath = Owner(relative, boundaries); var local = projectPath == "." ? relative : relative[(projectPath.Length + 1)..];
-                var same = prior is not null && prior.L("removed") == 0 && prior.L("bytes") == size && prior.L("mtime") == mtime && prior.L("parser_version") == 1;
+                var same = prior is not null && prior.L("removed") == 0 && prior.L("bytes") == size && prior.L("mtime") == mtime && prior.L("parser_version") == Extractor.ParserVersion;
                 string? hash = prior?.GetValueOrDefault("sha256") as string; var extract = prior?.S("extract") ?? "";
                 if (!(same && job.S("mode") != "full_audit" && !SourceSafety.Critical(relative)))
                 {
@@ -169,9 +169,9 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
                         if (stream.ReadByte() != -1 || File.GetLastWriteTimeUtc(absolute).Ticks != mtime) throw new IOException("Source changed during read.");
                         SourceSafety.Contained(rootPath, absolute);
                         hash = Convert.ToHexString(SHA256.HashData(content));
-                        if (prior is null || prior.S("sha256") != hash || prior.L("parser_version") != 1) extract = Extractor.Extract(relative, Encoding.UTF8.GetString(content));
-                        db.Write(w => w.Exec("INSERT INTO scan_checkpoints(root_id,rel_path,bytes,mtime,sha256,extract) VALUES($root,$path,$bytes,$mtime,$hash,$extract) ON CONFLICT(root_id,rel_path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,sha256=excluded.sha256,extract=excluded.extract,parser_version=1",
-                            ("root", root.S("id")), ("path", relative), ("bytes", size), ("mtime", mtime), ("hash", hash), ("extract", extract)));
+                        if (prior is null || prior.S("sha256") != hash || prior.L("parser_version") != Extractor.ParserVersion) extract = Extractor.Extract(relative, Encoding.UTF8.GetString(content));
+                        db.Write(w => w.Exec("INSERT INTO scan_checkpoints(root_id,rel_path,bytes,mtime,sha256,extract,parser_version) VALUES($root,$path,$bytes,$mtime,$hash,$extract,$parser) ON CONFLICT(root_id,rel_path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,sha256=excluded.sha256,extract=excluded.extract,parser_version=excluded.parser_version",
+                            ("root", root.S("id")), ("path", relative), ("bytes", size), ("mtime", mtime), ("hash", hash), ("extract", extract), ("parser", Extractor.ParserVersion)));
                     }
                     else { hash = null; extract = "[Metadata only; contents not read; weak fingerprint]"; }
                 }
@@ -257,7 +257,7 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
                 c.Exec("UPDATE projects SET source_relative_path=$source WHERE id=$id", ("id", projectId), ("source", sourcePath));
                 var prior = c.Rows("SELECT * FROM file_index WHERE project_id=$id", ("id", projectId)); var active = prior.Where(r => r.L("removed") == 0).ToArray();
                 var missing = active.Where(r => !group.Any(f => f.RelativePath == r.S("rel_path"))).ToList(); var additions = group.Where(f => !active.Any(r => r.S("rel_path") == f.RelativePath)).ToArray();
-                var kindChanged = p is not null && p.S("kind") != kind; var projectChanged = moved || kindChanged; var architecture = kindChanged;
+                var kindChanged = p is not null && p.S("kind") != kind; var projectChanged = moved || kindChanged; var architecture = kindChanged; var metadataRefreshed = false;
                 foreach (var file in group)
                 {
                     var old = prior.FirstOrDefault(r => r.S("rel_path") == file.RelativePath);
@@ -277,15 +277,18 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
                         if (old is not null) Stale(c, projectId, file.RelativePath);
                         projectChanged = true; architecture |= SourceSafety.Critical(file.RelativePath); changed++;
                     }
-                    if (contentChanged || old is null || old.L("bytes") != file.Bytes || old.L("mtime") != file.Mtime)
-                        c.Exec("INSERT INTO file_index(project_id,rel_path,bytes,mtime,sha256,extract) VALUES($project,$path,$bytes,$mtime,$hash,$extract) ON CONFLICT(project_id,rel_path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,sha256=excluded.sha256,extract=excluded.extract,removed=0,parser_version=1",
-                            ("project", projectId), ("path", file.RelativePath), ("bytes", file.Bytes), ("mtime", file.Mtime), ("hash", file.Hash), ("extract", file.Extract));
+                    // A parser upgrade re-extracts unchanged bytes: no change event or stale evidence, but the profile shows the new manifest metadata.
+                    var reparsed = old is not null && old.L("parser_version") != Extractor.ParserVersion;
+                    if (!contentChanged && reparsed && old!.S("extract") != file.Extract && SourceSafety.Critical(file.RelativePath)) metadataRefreshed = true;
+                    if (contentChanged || reparsed || old is null || old.L("bytes") != file.Bytes || old.L("mtime") != file.Mtime)
+                        c.Exec("INSERT INTO file_index(project_id,rel_path,bytes,mtime,sha256,extract,parser_version) VALUES($project,$path,$bytes,$mtime,$hash,$extract,$parser) ON CONFLICT(project_id,rel_path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,sha256=excluded.sha256,extract=excluded.extract,removed=0,parser_version=excluded.parser_version",
+                            ("project", projectId), ("path", file.RelativePath), ("bytes", file.Bytes), ("mtime", file.Mtime), ("hash", file.Hash), ("extract", file.Extract), ("parser", Extractor.ParserVersion));
                 }
                 foreach (var removed in missing) { Remove(c, job.S("id"), projectId, removed); projectChanged = true; changed++; }
-                if (projectChanged || headChanged || p is null)
+                if (projectChanged || headChanged || metadataRefreshed || p is null)
                 {
                     var revision = (p?.L("revision") ?? 0) + 1;
-                    var profile = JsonSerializer.Serialize(new { summary = $"Observed {kind} project with {group.Count()} eligible files. Static inventory; runtime behavior and success are unverified.", technology = kind, gitHead, components = group.Where(f => SourceSafety.Critical(f.RelativePath)).Take(30).Select(f => new { path = f.RelativePath, metadata = Rules.Clip(f.Extract, 1000) }), folders = group.Select(f => f.RelativePath.Contains('/') ? f.RelativePath.Split('/')[0] : ".").Distinct().Take(30), fileCount = group.Count(), generatedBy = "deterministic", extractionVersion = 1, observedUtc = Now }, Rules.Json);
+                    var profile = JsonSerializer.Serialize(new { summary = $"Observed {kind} project with {group.Count()} eligible files. Static inventory; runtime behavior and success are unverified.", technology = kind, gitHead, components = group.Where(f => SourceSafety.Critical(f.RelativePath)).Take(30).Select(f => new { path = f.RelativePath, metadata = Rules.Clip(f.Extract, 1000) }), folders = group.Select(f => f.RelativePath.Contains('/') ? f.RelativePath.Split('/')[0] : ".").Distinct().Take(30), fileCount = group.Count(), generatedBy = "deterministic", extractionVersion = Extractor.ParserVersion, observedUtc = Now }, Rules.Json);
                     c.Exec("UPDATE projects SET name=$name,kind=$kind,signature=$sig,revision=$revision,profile_json=$profile,analysis_due=1,status='available',updated_utc=$now WHERE id=$id", ("id", projectId), ("name", name), ("kind", kind), ("sig", signature), ("revision", revision), ("profile", profile), ("now", Now));
                     c.Exec("INSERT INTO project_revisions(project_id,scan_job_id,revision,classification,profile_json,created_utc) VALUES($project,$job,$revision,$class,$profile,$now)", ("project", projectId), ("job", job.S("id")), ("revision", revision), ("class", architecture ? "architecture" : "implementation"), ("profile", profile), ("now", Now));
                     ProfileKnowledge(c, projectId, name, kind, group.ToArray(), profile);
