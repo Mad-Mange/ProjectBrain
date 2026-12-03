@@ -21,3 +21,15 @@ it('shows no batch actions when no item has a recommendation',()=>{
   render(<ReviewQueue items={[item(1,null)]} onOpen={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()}/>);
   expect(screen.queryByText(/Confirm selected/)).toBeNull();
 });
+it('splits a large confirmation into batches of fifty',async()=>{
+  const fetch=vi.fn().mockImplementation(async(_url:string,init:RequestInit)=>({ok:true,json:async()=>({action:'confirm',decided:JSON.parse(String(init.body)).recommendationIds.map((id:string)=>({recommendationId:id,knowledgeId:1})),skipped:[]})}));vi.stubGlobal('fetch',fetch);
+  const notice=vi.fn();
+  render(<ReviewQueue items={Array.from({length:60},(_,i)=>item(i+1,{id:'r'+(i+1),recommendation:'approve' as const,reason:'Checked',checks:[],submittedBy:'agent',createdUtc:''}))} onOpen={vi.fn()} onChanged={vi.fn()} onNotice={notice}/>);
+  fireEvent.click(screen.getByLabelText(/Select all ready \(60\)/));fireEvent.click(screen.getByText('Confirm selected (60)'));
+  await waitFor(()=>expect(notice).toHaveBeenCalledWith('Confirmed 60 recommendations'));
+  expect(fetch.mock.calls.map(c=>JSON.parse(c[1].body).recommendationIds.length)).toEqual([50,10]);
+});
+it('shows when the rule will act and what it already decided',()=>{
+  render(<ReviewQueue items={[item(1,{id:'r1',recommendation:'approve',reason:'Checked',checks:[],submittedBy:'agent',createdUtc:'',autoApplyAfterUtc:'2026-12-04T12:00:00Z'})]} autoReviewed={[{...item(2,null),reviewStatus:'approved',reviewedBy:'policy',decidedUtc:'2026-12-03T12:00:00Z'}]} onOpen={vi.fn()} onChanged={vi.fn()} onNotice={vi.fn()}/>);
+  expect(screen.getByText(/Your rule applies this after/)).toBeInTheDocument();expect(screen.getByText('Decided by your rule')).toBeInTheDocument();expect(screen.getByText('By your rule, not read by you')).toBeInTheDocument();
+});

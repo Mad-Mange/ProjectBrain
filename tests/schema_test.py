@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / "src/ProjectBrain.Infrastructure/Migrations"
 
-def migrate(db, version=5):
+def migrate(db, version=6):
     db.execute("PRAGMA foreign_keys=ON")
     for path in sorted(MIGRATIONS.glob("*.sql"))[:version]:
         db.executescript(path.read_text(encoding="utf-8-sig"))
@@ -67,6 +67,22 @@ class SchemaTests(unittest.TestCase):
         flags = {name: self.db.execute("SELECT needs_review,needs_recheck FROM knowledge_items WHERE id=?", (kid,)).fetchone() for name, kid in rows.items()}
         self.assertEqual({"noise": (0, 0), "gone": (1, 1), "tested": (1, 1), "approved": (1, 1), "human": (1, 1)}, flags)
         self.assertEqual([("knowledge:%d" % rows["noise"], "scanner")], self.db.execute("SELECT entity_id,actor FROM audit WHERE action='clear_regenerated_profile_flag'").fetchall())
+
+    def test_upgrade_clears_missing_project_drafts_and_records_human_reviews(self):
+        migrate(self.db, 5)
+        self.db.execute("PRAGMA foreign_keys=OFF")
+        for pid, status in [("p-ok", "available"), ("p-gone", "missing")]:
+            self.db.execute("INSERT INTO projects(id,root_id,relative_path,name,kind,status,created_utc,updated_utc) VALUES(?,'r',?,?,'dotnet',?,'t','t')", (pid, pid, pid, status))
+        rows = {}
+        for name, pid, proposed_by, review, validation, intent in [("gone", "p-gone", "scanner", "draft", "untested", "none"), ("here", "p-ok", "scanner", "draft", "untested", "none"), ("tested", "p-gone", "scanner", "draft", "failed", "none"), ("approved", "p-gone", "scanner", "approved", "untested", "none"), ("human", "p-gone", "human", "draft", "untested", "none"), ("wanted", "p-gone", "scanner", "draft", "untested", "try_next")]:
+            self.db.execute("INSERT INTO knowledge_items(kind,title,summary,body_md,proposed_by,project_id,review_status,validation_status,intent_flag,needs_review,needs_recheck,created_utc,updated_utc) VALUES('project_profile',?,'s','b',?,?,?,?,?,1,1,'t','t')", (name, proposed_by, pid, review, validation, intent))
+            rows[name] = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        self.db.executescript((MIGRATIONS / "006_auto_review.sql").read_text(encoding="utf-8-sig"))
+        flags = {name: self.db.execute("SELECT needs_review,needs_recheck FROM knowledge_items WHERE id=?", (kid,)).fetchone() for name, kid in rows.items()}
+        self.assertEqual({"gone": (0, 0), "here": (1, 1), "tested": (1, 1), "approved": (1, 1), "human": (1, 1), "wanted": (1, 1)}, flags)
+        self.assertEqual([("knowledge:%d" % rows["gone"],)], self.db.execute("SELECT entity_id FROM audit WHERE action='clear_missing_profile_flag'").fetchall())
+        self.assertEqual({"approved": "human"}, {name: by for name, by in self.db.execute("SELECT title,reviewed_by FROM knowledge_items") if by})
+        self.assertEqual(None, self.db.execute("SELECT value_json FROM settings WHERE key='auto_review'").fetchone())
 
     def test_invalid_axes_rejected(self):
         migrate(self.db)

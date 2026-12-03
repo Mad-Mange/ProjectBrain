@@ -19,7 +19,7 @@ Core tests use temporary synthetic fixtures, not user's actual old projects. Det
 | A10 | Paste hostile HTML | Stored inert; rendered sanitized; no XSS/script execution |
 | A11 | Classification | Changing `kind` to best_practice alone does NOT verify |
 | A12 | Try Next flag | Idea appears Try Next; remains untested; can clear flag |
-| A13 | Agent proposes lesson | Review queue populated; cannot auto-approve or self-verify |
+| A13 | Agent proposes lesson | Review queue populated; agents cannot approve or self-verify. Only the owner's opt-in rule may apply a recommendation, never as human review (amended 2026-12-03, docs/decisions/002-auto-review.md) |
 | A14 | Agent proposes experiment result | Pending result; original status not `passed` until human review |
 | A15 | Human confirms passed | `Tested & Works` derived only with proof + approval |
 | A16 | Conflicting/failed result | Flag needsReview or inconclusive, preserve history |

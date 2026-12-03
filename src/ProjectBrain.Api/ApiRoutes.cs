@@ -11,7 +11,7 @@ public static class ApiRoutes
         api.MapGet("/dashboard", (Database db) =>
         {
             using var c = db.Open();
-            return new { projects = c.Scalar("SELECT count(*) FROM projects"), captures = c.Scalar("SELECT count(*) FROM captures"), tryNext = c.Scalar("SELECT count(*) FROM knowledge_items WHERE intent_flag='try_next'"), pendingReviews = c.Scalar("SELECT count(*) FROM knowledge_items WHERE review_status='proposed' OR needs_review=1"), pendingResults = c.Scalar("SELECT count(*) FROM experiment_result_proposals WHERE review_status='pending'"), roots = c.Rows("SELECT id,alias,availability,last_success_utc AS lastSuccessUtc,next_scan_utc AS nextScanUtc FROM scan_roots"), recentScans = c.Rows("SELECT id,status,mode,counts_json AS countsJson,error_summary AS errorSummary,created_utc AS createdUtc FROM scan_jobs ORDER BY created_utc DESC LIMIT 5") };
+            return new { projects = c.Scalar("SELECT count(*) FROM projects"), captures = c.Scalar("SELECT count(*) FROM captures"), tryNext = c.Scalar("SELECT count(*) FROM knowledge_items WHERE intent_flag='try_next'"), pendingReviews = c.Scalar("SELECT count(*) FROM knowledge_items WHERE review_status='proposed' OR needs_review=1 OR needs_recheck=1"), pendingResults = c.Scalar("SELECT count(*) FROM experiment_result_proposals WHERE review_status='pending'"), roots = c.Rows("SELECT id,alias,availability,last_success_utc AS lastSuccessUtc,next_scan_utc AS nextScanUtc FROM scan_roots"), recentScans = c.Rows("SELECT id,status,mode,counts_json AS countsJson,error_summary AS errorSummary,created_utc AS createdUtc FROM scan_jobs ORDER BY created_utc DESC LIMIT 5") };
         });
         api.MapGet("/roots", (ProjectService s) => s.Roots());
         api.MapPost("/roots", (RootRequest input, HttpContext ctx, ProjectService s) => s.Register(input.RelativePath, input.Alias, Key(ctx)));
@@ -43,7 +43,8 @@ public static class ApiRoutes
             return s.Search(new SearchRequest(Value("q") ?? "", Value("kind"), Value("reviewStatus"), Value("validationStatus"), Value("intentFlag"), Value("tag"), Value("projectId"), bool.TryParse(q["needsReview"], out var needs) ? needs : null, limit == 0 ? 20 : limit, page == 0 ? 1 : page));
         });
         api.MapGet("/knowledge/try-next", (KnowledgeService s) => s.Search(new SearchRequest(IntentFlag: "try_next")));
-        api.MapGet("/knowledge/review-queue", (KnowledgeService s) => s.ReviewQueue());
+        api.MapGet("/knowledge/review-queue", (KnowledgeService s) => s.ReviewQueue(KnowledgeService.MaxQueue));
+        api.MapGet("/knowledge/auto-reviewed", (KnowledgeService s) => s.AutoReviewed());
         api.MapPost("/knowledge/review-recommendations/decide", (RecommendationDecisionRequest input, HttpContext ctx, KnowledgeService s) => s.DecideRecommendations(input, Key(ctx)));
         api.MapGet("/knowledge/{id:long}", (long id, KnowledgeService s) => s.Get(id));
         api.MapPatch("/knowledge/{id:long}", (long id, EditRequest input, HttpContext ctx, KnowledgeService s) => s.Edit(id, input, Key(ctx)));
@@ -73,6 +74,8 @@ public static class ApiRoutes
         }));
         api.MapGet("/activity", (Database db) => { using var c = db.Open(); return c.Rows("SELECT id,entity_id AS entityId,actor,action,reason,created_utc AS createdUtc FROM audit ORDER BY id DESC LIMIT 100"); });
         api.MapGet("/settings", (ProjectService s) => s.Settings());
+        api.MapGet("/settings/auto-review", (KnowledgeService s) => s.AutoReview());
+        api.MapPatch("/settings/auto-review", (AutoReviewSettings input, HttpContext ctx, KnowledgeService s) => s.SetAutoReview(input, Key(ctx)));
         api.MapPatch("/settings", (ScanSettings input, HttpContext ctx, ProjectService s) => s.SetSettings(input, Key(ctx)));
         api.MapGet("/diagnostics", (Database db) => { using var c = db.Open(); return new { schemaVersion = c.Scalar("SELECT max(version) FROM schema_migrations"), files = c.Scalar("SELECT count(*) FROM file_index WHERE removed=0"), queuedJobs = c.Scalar("SELECT count(*) FROM scan_jobs WHERE status='queued'"), aiEnabled = false, scannerVersion = 1 }; });
         api.MapPost("/backups", (Database db) =>

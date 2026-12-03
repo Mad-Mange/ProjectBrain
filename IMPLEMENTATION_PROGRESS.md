@@ -102,7 +102,7 @@ DONE means implemented and validated at the indicated boundary. The client-sessi
 | A10 | PASS | React and real Chromium hostile-text tests |
 | A11 | PASS | Type edits/approval alone do not verify |
 | A12 | PASS | Try Next and clear flag; untested trust preserved |
-| A13 | PASS | Real HTTP/MCP proposal and human-only credential restrictions |
+| A13 | PASS | Real HTTP/MCP proposal and human-only credential restrictions. Amended 2026-12-03: the owner's opt-in rule may apply recommendations (ADR 002) |
 | A14 | PASS | Browser journey makes real MCP result proposal, remains pending |
 | A15 | PASS | Human-review UI exercised with explicit confirmation and indexed hashes |
 | A16 | PASS | Passed + failed history produces inconclusive; explicit resolution tested |
@@ -266,3 +266,28 @@ Per-project evidence: ignored `.local/parser-v2-before.json`, `parser-v2-after-f
 - NuGet/npm auditing reports no known vulnerable packages at the validation time; this is not a guarantee against future advisories.
 
 Earlier blocked results were superseded by real runtime verification. The previous log is archived in ignored `.local/IMPLEMENTATION_PROGRESS.before-runtime.md` for local reference.
+
+### Automatic review rule, queue cleanup and first agent review — 2026-12-03
+
+The owner asked for all three: an agent review of the queue, decisions without a click, and automatic cleanup of noise.
+
+- **Automatic review rule (ADR 002):** off by default, and only the human token can change it. It applies agent recommendations after a waiting time, within the limits in the ADR. Decisions are stored as `reviewedBy: policy` and can never complete Tested & Works. Migration `006_auto_review.sql` adds the columns.
+- **Cleanup:** a draft profile leaves the queue when its project is missing. Nothing is deleted. Reviewed, tested and flagged profiles stay.
+- **Queue limit:** the page showed at most 50 items, so some were never visible. It now shows up to 200, and confirmations are sent in groups of 50.
+- **Agent review:** 56 items got an advisory recommendation through the agent token: 32 approve and 24 needs_human. Items 105 and 112 were skipped because this session proposed them. The reviewer read the title, the summary and roughly the first 1,000 characters of each text, searched the named projects for the described code and ran nothing. No item was approved.
+
+| Check | Result |
+|---|---|
+| `dotnet test ProjectBrain.slnx` | PASS, 67 + 52 = **119 tests** |
+| Removing 15 safety checks one at a time | Tests failed for all 15. The off switch needed one extra test |
+| `npm.cmd --prefix frontend run build`, `test` | PASS, 8 React tests |
+| `python tests/schema_test.py` | PASS, 10 tests |
+| `dotnet format whitespace ... --verify-no-changes` | PASS |
+| `npm.cmd --prefix frontend run e2e` | **Unstable.** New code: 3 of 43 runs failed. Old code: 0 of 28. In the failure whose trace was saved, the Vite test server stopped (connection reset, then refused). 20 more runs of each version passed. The cause is not known |
+| Backup before the upgrade | PASS, schema 5, 427,995,136 bytes, SHA-256 matched |
+| `docker compose up -d --build --wait` | PASS, both services healthy, schema 6 |
+| Live queue | 69 → 58 items, 11 missing-project profiles cleared, all 58 shown |
+| Live rule | Off. Agent token gets 403 when it tries to change it |
+| `python scripts/mcp-smoke.py` | PASS |
+
+The new pages are covered by component tests. They have not been clicked through on the live installation.

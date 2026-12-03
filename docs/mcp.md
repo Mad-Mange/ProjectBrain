@@ -1,6 +1,6 @@
 # Global MCP onboarding
 
-ProjectBrain uses the official C# MCP SDK 2.3.0 with Streamable HTTP at http://127.0.0.1:4317/mcp. The eleven tools call the same services as REST. Read responses are capped at 16,000 characters and include truncation metadata. The only write tools are propose_knowledge, propose_experiment_result and propose_review_recommendation. None of them can approve, verify or set intent.
+ProjectBrain uses the official C# MCP SDK 2.3.0 with Streamable HTTP at http://127.0.0.1:4317/mcp. The eleven tools call the same services as REST. Read responses are capped at 16,000 characters and include truncation metadata. The only write tools are propose_knowledge, propose_experiment_result and propose_review_recommendation. None of them can approve, verify or set intent. The owner can switch on a rule that applies recommendations after a waiting time; see [Automatic review](#automatic-review).
 
 First start the API, create a capture, and run `python scripts/mcp-smoke.py`. This script reads its credential from PROJECTBRAIN_AGENT_TOKEN, falling back to PROJECTBRAIN_AUTH_TOKEN. It does not print credentials or alter client configuration. It initializes, lists tools and makes a real search call. Check the corresponding tool name/status log with `docker compose logs api`.
 
@@ -100,6 +100,17 @@ To appear in the inventory, a project must live beneath an approved mounted root
 
 The real Streamable HTTP probe and browser experiment journey pass against Docker. Codex and Claude Code user-global onboarding both pass through a real model session in a new empty project; the API logs contain their search/profile calls. Copilot CLI/VS Code have templates and checked installed CLI syntax, but their actual model sessions have not been exercised, so A23 remains PARTIAL for Copilot only.
 
+## Automatic review
+
+The owner can let ProjectBrain apply recommendations without a click. Open **Settings > Automatic review**, choose types and recommendations, and save. The rule is off by default.
+
+- It only acts on recommendations made after you save it, and only after the waiting time (24 hours by default).
+- It only touches untested agent proposals whose sources have not changed.
+- Approvals need an up-to-date source unless you turn that off. At most 10 decisions are made per day by default.
+- Items are marked `reviewedBy: policy`. They are listed under **Decided by your rule** in Review Queue, and they cannot become Tested & Works until you approve them yourself.
+
+`propose_review_recommendation` returns `autoApplyAfterUtc` when the rule may apply the recommendation. The reasons and limits are in [ADR 002](decisions/002-auto-review.md).
+
 ## AI pre-review of the Review Queue
 
 An agent can pre-review queued knowledge items so you only confirm decisions in batches. It works like this:
@@ -115,7 +126,7 @@ Safety rules enforced by the API:
 - `needs_human` can never be confirmed.
 - Confirmation never changes `validationStatus`, so it never produces Tested & Works.
 - Experiment result proposals are excluded and still need the direct evidence review.
-- Agent credentials get HTTP 403 on the confirm endpoint.
+- Agent credentials get HTTP 403 on the confirm endpoint and on the rule's settings.
 
 One agent token is shared, so ProjectBrain cannot tell which agent session proposed an item. Run the reviewer in a separate session from the one that made proposals, and give it a prompt like:
 

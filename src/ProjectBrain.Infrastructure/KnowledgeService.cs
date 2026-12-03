@@ -88,6 +88,7 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
             ["title"] = row.S("title"),
             ["summary"] = row.S("summary"),
             ["reviewStatus"] = row.S("review_status"),
+            ["reviewedBy"] = row.GetValueOrDefault("reviewed_by"),
             ["validationStatus"] = row.S("validation_status"),
             ["intentFlag"] = row.S("intent_flag"),
             ["confidence"] = row.S("confidence"),
@@ -101,7 +102,8 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
             ["sourceUnavailable"] = Convert.ToInt64(c.Scalar("SELECT count(*) FROM projects p JOIN scan_roots r ON p.root_id=r.id WHERE (p.id=$project OR p.id IN (SELECT project_id FROM knowledge_evidence WHERE knowledge_id=$id)) AND r.availability='unavailable'", ("id", id), ("project", row.GetValueOrDefault("project_id")))) > 0
         };
         result["sourceProjects"] = c.Rows("SELECT id,name,status FROM projects WHERE id=$project OR id IN (SELECT project_id FROM knowledge_projects WHERE knowledge_id=$id) OR id IN (SELECT project_id FROM knowledge_evidence WHERE knowledge_id=$id) LIMIT 30", ("id", id), ("project", row.GetValueOrDefault("project_id")));
-        result["isVerified"] = Rules.Verified(row.S("review_status"), row.S("validation_status"), (bool)result["needsReview"]!, CurrentProof(c, id));
+        // An approval made by the owner's rule is not a human review, so it can never complete Tested & Works.
+        result["isVerified"] = row.S("reviewed_by") != "policy" && Rules.Verified(row.S("review_status"), row.S("validation_status"), (bool)result["needsReview"]!, CurrentProof(c, id));
         if (full)
         {
             result["body"] = row.S("body_md");
@@ -143,7 +145,7 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
         var from = " FROM knowledge_items k" + join + " WHERE " + string.Join(" AND ", predicates);
         var total = Convert.ToInt64(c.Scalar("SELECT count(*)" + from, args.ToArray()));
         var limit = Math.Clamp(input.Limit, 1, 50); args.Add(("limit", limit)); args.Add(("offset", (input.Page - 1) * limit));
-        var ids = c.Rows("SELECT k.id" + from + " ORDER BY (k.review_status='approved') DESC,(k.validation_status='passed' AND k.needs_review=0) DESC," + (words.Length > 0 ? "bm25(knowledge_fts)," : "") + "k.id DESC LIMIT $limit OFFSET $offset", args.ToArray());
+        var ids = c.Rows("SELECT k.id" + from + " ORDER BY (k.review_status='approved') DESC,(coalesce(k.reviewed_by,'')='policy'),(k.validation_status='passed' AND k.needs_review=0) DESC," + (words.Length > 0 ? "bm25(knowledge_fts)," : "") + "k.id DESC LIMIT $limit OFFSET $offset", args.ToArray());
         return new { results = ids.Select(r => Detail(c, r.L("id"), false)).ToArray(), total, page = input.Page, pageSize = limit, truncated = total > input.Page * limit, searchMode = "fts5" };
     }
     public object Edit(long id, EditRequest input, string key) => Mutate("edit:" + id, key, input, c =>
@@ -163,23 +165,25 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
     {
         ApplyReview(c, id, input.ContentVersion, input.ReviewStatus, input.Reason); return Detail(c, id, false);
     });
-    private void ApplyReview(SqliteConnection c, long id, long contentVersion, string status, string reason, string? recommendationId = null)
+    private void ApplyReview(SqliteConnection c, long id, long contentVersion, string status, string reason, string? recommendationId = null, string actor = "human")
     {
         var row = c.One("SELECT * FROM knowledge_items WHERE id=$id", ("id", id)); Rules.Version(row.L("content_version"), contentVersion);
         Rules.Choice(status, ["approved", "rejected", "deprecated"]); Rules.Required(reason, 2000);
         // A decision settles changed evidence, except approval of a tested claim: that still needs a new experiment.
-        c.Exec("UPDATE knowledge_items SET review_status=$status,needs_review=CASE WHEN $status<>'approved' OR validation_status='untested' THEN 0 ELSE needs_review END,needs_recheck=CASE WHEN $status<>'approved' OR validation_status='untested' THEN 0 ELSE needs_recheck END,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", id), ("status", status), ("now", Now));
-        c.Exec("INSERT INTO knowledge_reviews(knowledge_id,from_state,to_state,actor,reason,timestamp_utc) VALUES($id,$old,$new,'human',$reason,$now)", ("id", id), ("old", row.S("review_status")), ("new", status), ("reason", Rules.SafeText(reason)), ("now", Now));
-        db.Audit(c, "knowledge:" + id, "human", recommendationId is null ? "review" : "review_from_recommendation", row, recommendationId is null ? Detail(c, id, false) : new { recommendationId, item = Detail(c, id, false) }, Rules.SafeText(reason));
+        c.Exec("UPDATE knowledge_items SET review_status=$status,reviewed_by=$actor,needs_review=CASE WHEN $status<>'approved' OR validation_status='untested' THEN 0 ELSE needs_review END,needs_recheck=CASE WHEN $status<>'approved' OR validation_status='untested' THEN 0 ELSE needs_recheck END,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", id), ("status", status), ("actor", actor), ("now", Now));
+        c.Exec("INSERT INTO knowledge_reviews(knowledge_id,from_state,to_state,actor,reason,timestamp_utc) VALUES($id,$old,$new,$actor,$reason,$now)", ("id", id), ("actor", actor), ("old", row.S("review_status")), ("new", status), ("reason", Rules.SafeText(reason)), ("now", Now));
+        db.Audit(c, "knowledge:" + id, actor, recommendationId is null ? "review" : actor == "policy" ? "review_from_policy" : "review_from_recommendation", row, recommendationId is null ? Detail(c, id, false) : new { recommendationId, item = Detail(c, id, false) }, Rules.SafeText(reason));
     }
     private const string InQueue = "(k.review_status='proposed' OR k.needs_review=1 OR k.needs_recheck=1)";
+    public const int MaxQueue = 200;
     public object ReviewQueue(int limit = 50, bool onlyUnrecommended = false)
     {
         using var c = db.Open();
-        var rows = c.Rows("SELECT k.id FROM knowledge_items k WHERE " + InQueue + (onlyUnrecommended ? " AND NOT EXISTS(SELECT 1 FROM review_recommendations r WHERE r.knowledge_id=k.id AND r.status='pending' AND r.content_version=k.content_version)" : "") + " ORDER BY k.updated_utc DESC LIMIT $limit", ("limit", Math.Clamp(limit, 1, 50)));
-        return rows.Select(r => QueueEntry(c, r.L("id"))).ToArray();
+        var rows = c.Rows("SELECT k.id FROM knowledge_items k WHERE " + InQueue + (onlyUnrecommended ? " AND NOT EXISTS(SELECT 1 FROM review_recommendations r WHERE r.knowledge_id=k.id AND r.status='pending' AND r.content_version=k.content_version)" : "") + " ORDER BY k.updated_utc DESC LIMIT $limit", ("limit", Math.Clamp(limit, 1, MaxQueue)));
+        var rule = AutoReview(c);
+        return rows.Select(r => QueueEntry(c, r.L("id"), rule)).ToArray();
     }
-    private Dictionary<string, object?> QueueEntry(SqliteConnection c, long id)
+    private Dictionary<string, object?> QueueEntry(SqliteConnection c, long id, AutoReviewSettings rule)
     {
         var item = Detail(c, id, false);
         var row = c.One("SELECT proposed_by,review_status,needs_review,needs_recheck,content_version FROM knowledge_items WHERE id=$id", ("id", id));
@@ -187,7 +191,7 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
         item["queueReasons"] = new[] { row.S("review_status") == "proposed" ? "proposed" : null, row.L("needs_review") != 0 ? "evidence_changed" : null, row.L("needs_recheck") != 0 ? "recheck_requested" : null }.OfType<string>().ToArray();
         // Only a recommendation made against the current content version is shown; any later change makes it outdated.
         var rec = c.Rows("SELECT id,recommendation,reason,checks_json,submitted_by,created_utc FROM review_recommendations WHERE knowledge_id=$id AND status='pending' AND content_version=$version ORDER BY created_utc DESC LIMIT 1", ("id", id), ("version", row.L("content_version"))).FirstOrDefault();
-        item["recommendation"] = rec is null ? null : new { id = rec.S("id"), recommendation = rec.S("recommendation"), reason = rec.S("reason"), checks = JsonSerializer.Deserialize<string[]>(rec.S("checks_json"), Rules.Json) ?? [], submittedBy = rec.S("submitted_by"), createdUtc = rec.S("created_utc") };
+        item["recommendation"] = rec is null ? null : new { id = rec.S("id"), recommendation = rec.S("recommendation"), reason = rec.S("reason"), checks = JsonSerializer.Deserialize<string[]>(rec.S("checks_json"), Rules.Json) ?? [], submittedBy = rec.S("submitted_by"), createdUtc = rec.S("created_utc"), autoApplyAfterUtc = AutoDue(c, rule, id, rec.S("recommendation"), rec.S("created_utc"))?.ToString("O") };
         return item;
     }
     public object ProposeRecommendation(RecommendationRequest input) => Mutate("agent:recommend:" + input.KnowledgeId, Rules.Required(input.ClientRecommendationId, 200), input, c =>
@@ -201,7 +205,8 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
         var id = Rules.NewId();
         c.Exec("INSERT INTO review_recommendations(id,knowledge_id,content_version,recommendation,reason,checks_json,submitted_by,idempotency_key,created_utc) VALUES($id,$kid,$version,$rec,$reason,$checks,'agent',$key,$now)",
             ("id", id), ("kid", input.KnowledgeId), ("version", input.ContentVersion), ("rec", input.Recommendation), ("reason", Rules.SafeText(input.Reason)), ("checks", JsonSerializer.Serialize(checks.Select(Rules.SafeText), Rules.Json)), ("key", input.ClientRecommendationId), ("now", Now));
-        return new { recommendationId = id, knowledgeId = input.KnowledgeId, contentVersion = input.ContentVersion, recommendation = input.Recommendation, status = "pending", applied = false, requiresHumanConfirmation = true };
+        var due = AutoDue(c, AutoReview(c), input.KnowledgeId, input.Recommendation, Now)?.ToString("O");
+        return new { recommendationId = id, knowledgeId = input.KnowledgeId, contentVersion = input.ContentVersion, recommendation = input.Recommendation, status = "pending", applied = false, requiresHumanConfirmation = due is null, autoApplyAfterUtc = due };
     });
     public object DecideRecommendations(RecommendationDecisionRequest input, string key) => Mutate("recommendations", key, input, c =>
     {
@@ -216,15 +221,82 @@ public sealed class KnowledgeService(Database db, TimeProvider clock) : IKnowled
             var kid = rec.L("knowledge_id");
             if (input.Action == "confirm")
             {
-                var status = rec.S("recommendation") switch { "approve" => "approved", "reject" => "rejected", _ => "deprecated" };
-                ApplyReview(c, kid, rec.L("content_version"), status, Rules.Clip("Confirmed agent recommendation (" + rec.S("recommendation") + "): " + rec.S("reason"), 2000), recId);
+                ApplyReview(c, kid, rec.L("content_version"), ReviewStatus(rec.S("recommendation")), Rules.Clip("Confirmed agent recommendation (" + rec.S("recommendation") + "): " + rec.S("reason"), 2000), recId);
             }
-            c.Exec("UPDATE review_recommendations SET status=$status,decided_utc=$now WHERE id=$id", ("id", recId), ("status", input.Action == "confirm" ? "confirmed" : "dismissed"), ("now", Now));
+            c.Exec("UPDATE review_recommendations SET status=$status,decided_by='human',decided_utc=$now WHERE id=$id", ("id", recId), ("status", input.Action == "confirm" ? "confirmed" : "dismissed"), ("now", Now));
             db.Audit(c, "knowledge:" + kid, "human", input.Action + "_recommendation", null, new { recommendationId = recId, recommendation = rec.S("recommendation") });
             decided.Add(new { recommendationId = recId, knowledgeId = kid });
         }
         return new { action = input.Action, decided, skipped };
     });
+    private static string ReviewStatus(string recommendation) => recommendation switch { "approve" => "approved", "reject" => "rejected", _ => "deprecated" };
+    private static AutoReviewSettings AutoReview(SqliteConnection c)
+    {
+        var json = c.Scalar("SELECT value_json FROM settings WHERE key='auto_review'") as string;
+        var rule = json is null ? new AutoReviewSettings() : JsonSerializer.Deserialize<AutoReviewSettings>(json, Rules.Json)!;
+        return rule with { Kinds = rule.Kinds ?? [], Recommendations = rule.Recommendations ?? [] };
+    }
+    public AutoReviewSettings AutoReview() { using var c = db.Open(); return AutoReview(c); }
+    public object SetAutoReview(AutoReviewSettings input, string key) => Mutate("auto-review", key, input, c =>
+    {
+        Rules.Version(AutoReview(c).ContentVersion, input.ContentVersion);
+        var kinds = (input.Kinds ?? []).Distinct().ToArray(); var recommendations = (input.Recommendations ?? []).Distinct().ToArray();
+        foreach (var kind in kinds) Rules.Choice(kind, Rules.AutoReviewKinds);
+        foreach (var recommendation in recommendations) Rules.Choice(recommendation, Rules.AutoReviewRecommendations);
+        if (input.Enabled && (kinds.Length == 0 || recommendations.Length == 0)) throw new DomainException("Choose at least one type and one recommendation before turning the rule on.");
+        if (input.DelayHours is < 1 or > 168 || input.MaxPerDay is < 1 or > 50) throw new DomainException("Use a waiting time of 1–168 hours and at most 50 decisions per day.");
+        // Every save restarts the clock, so a new or wider rule never reaches back to recommendations made before it.
+        var saved = input with { Kinds = kinds, Recommendations = recommendations, EnabledUtc = input.Enabled ? Now : null, ContentVersion = input.ContentVersion + 1 };
+        c.Exec("INSERT INTO settings VALUES('auto_review',$json) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", ("json", JsonSerializer.Serialize(saved, Rules.Json)));
+        db.Audit(c, "settings", "human", "auto_review_rule", null, saved); return saved;
+    });
+    // When the owner's rule may apply this recommendation, or null if only a human may decide. All limits live here.
+    private static DateTimeOffset? AutoDue(SqliteConnection c, AutoReviewSettings rule, long id, string recommendation, string createdUtc)
+    {
+        if (!rule.Enabled || !rule.Recommendations!.Contains(recommendation) || !Rules.AutoReviewRecommendations.Contains(recommendation)) return null;
+        var item = c.One("SELECT kind,proposed_by,review_status,validation_status,needs_review,needs_recheck,created_utc FROM knowledge_items WHERE id=$id", ("id", id));
+        if (!rule.Kinds!.Contains(item.S("kind")) || !Rules.AutoReviewKinds.Contains(item.S("kind"))) return null;
+        // Only fresh, untested agent proposals: never a human's own note, a tested claim or changed evidence.
+        if (item.S("proposed_by") != "agent" || item.S("review_status") != "proposed" || item.S("validation_status") != "untested" || item.L("needs_review") != 0 || item.L("needs_recheck") != 0) return null;
+        var created = Utc(createdUtc);
+        if (created <= Utc(rule.EnabledUtc!)) return null;
+        // All agents share one credential. A gap makes it harder for one session to propose an item and then vouch for it.
+        if (created - Utc(item.S("created_utc")) < TimeSpan.FromHours(1)) return null;
+        if (rule.RequireEvidence && recommendation == "approve")
+        {
+            var evidence = c.One("SELECT count(*) AS total,coalesce(sum(e.stale_flag<>0 OR NOT EXISTS(SELECT 1 FROM file_index f WHERE f.project_id=e.project_id AND f.rel_path=e.rel_path AND f.sha256=e.file_sha256 AND f.removed=0)),0) AS outdated FROM knowledge_evidence e WHERE e.knowledge_id=$id", ("id", id));
+            if (evidence.L("total") == 0 || evidence.L("outdated") > 0) return null;
+        }
+        return created.AddHours(rule.DelayHours);
+    }
+    private static DateTimeOffset Utc(string value) => DateTimeOffset.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+    public int ApplyAutoReviews()
+    {
+        if (!AutoReview().Enabled) return 0;
+        return db.Write(c =>
+        {
+            var rule = AutoReview(c); var now = clock.GetUtcNow(); var applied = 0;
+            var remaining = rule.MaxPerDay - Convert.ToInt32(c.Scalar("SELECT count(*) FROM review_recommendations WHERE decided_by='policy' AND decided_utc>$since", ("since", now.AddHours(-24).ToString("O"))));
+            foreach (var rec in c.Rows("SELECT r.id,r.knowledge_id,r.content_version,r.recommendation,r.reason,r.created_utc FROM review_recommendations r JOIN knowledge_items k ON k.id=r.knowledge_id WHERE r.status='pending' AND r.content_version=k.content_version ORDER BY r.created_utc,r.rowid"))
+            {
+                if (applied >= remaining) break;
+                if (AutoDue(c, rule, rec.L("knowledge_id"), rec.S("recommendation"), rec.S("created_utc")) is not { } due || due > now) continue;
+                ApplyReview(c, rec.L("knowledge_id"), rec.L("content_version"), ReviewStatus(rec.S("recommendation")), Rules.Clip("Applied by the owner's auto-review rule (" + rec.S("recommendation") + "): " + rec.S("reason"), 1900), rec.S("id"), "policy");
+                c.Exec("UPDATE review_recommendations SET status='confirmed',decided_by='policy',decided_utc=$now WHERE id=$id", ("id", rec.S("id")), ("now", Now));
+                applied++;
+            }
+            return applied;
+        });
+    }
+    // Decisions the rule made that no human has looked at yet. A later human review removes them from this list.
+    public object AutoReviewed()
+    {
+        using var c = db.Open();
+        return c.Rows("SELECT r.knowledge_id,max(r.decided_utc) AS decided FROM review_recommendations r JOIN knowledge_items k ON k.id=r.knowledge_id WHERE r.decided_by='policy' AND k.reviewed_by='policy' GROUP BY r.knowledge_id ORDER BY decided DESC LIMIT 50").Select(r =>
+        {
+            var item = Detail(c, r.L("knowledge_id"), false); item["decidedUtc"] = r.S("decided"); return item;
+        }).ToArray();
+    }
     public object Plan(long id, PlanRequest input, string key) => Mutate("plan:" + id, key, input, c =>
     {
         var row = c.One("SELECT * FROM knowledge_items WHERE id=$id", ("id", id)); Rules.Version(row.L("content_version"), input.ContentVersion);

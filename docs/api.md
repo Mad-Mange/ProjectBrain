@@ -14,7 +14,7 @@ Human knowledge edits, review, intent, plans, experiment transitions, relation w
 | POST /scans; GET /scans; GET /scans/{id}; POST /scans/{id}/cancel | Queued incremental/full_audit scan jobs |
 | POST /captures; GET /captures; GET/PATCH /captures/{id} | Raw capture, Inbox, metadata revisions |
 | POST /captures/{id}/suggest; GET /captures/{id}/similar | Deterministic duplicate suggestions, no merge |
-| GET /knowledge/search, /knowledge/try-next, /knowledge/review-queue | FTS and lifecycle filters. Queue entries add proposedBy, queueReasons and the current advisory recommendation |
+| GET /knowledge/search, /knowledge/try-next, /knowledge/review-queue | FTS and lifecycle filters. Queue entries add proposedBy, queueReasons and the current advisory recommendation, with autoApplyAfterUtc when the owner's rule may apply it. The queue returns up to 200 items |
 | GET/PATCH /knowledge/{id}; POST /knowledge/proposals | Detail, human edits and agent proposals |
 | POST /knowledge/{id}/review; PATCH /knowledge/{id}/intent | Human review and intent. Reject/deprecate, or approval of an untested item, clears needsReview/needsRecheck |
 | POST /knowledge/review-recommendations/decide | Human batch `confirm`/`dismiss` of 1–50 agent recommendations. Returns decided and skipped (not_found, already_decided, outdated, needs_human) |
@@ -25,6 +25,7 @@ Human knowledge edits, review, intent, plans, experiment transitions, relation w
 | POST /knowledge/{id}/resolve-validation | Human resolves conflicting/current scope with a reviewed run |
 | POST /knowledge/{id}/relations | Explicit non-destructive relation |
 | GET /activity; GET/PATCH /settings | Audit and persisted scanner settings |
+| GET/PATCH /settings/auto-review; GET /knowledge/auto-reviewed | The owner's automatic review rule (PATCH needs the human token) and the decisions it made that no human has reviewed |
 | POST /backups; GET /backups/{id}; GET /export | Online backup and portable JSON reference export |
 
 Search parameters: q, kind, reviewStatus, validationStatus, intentFlag, tag, projectId, needsReview, page and limit. Page size is capped at 50; MCP knowledge results are capped at 10 and 16k serialized characters. SQL parameters and literal FTS lexemes prevent query-language injection.
@@ -46,4 +47,4 @@ Connection settings enable foreign keys, WAL and a 30-second busy timeout. Write
 Experiment runs are mutable only while accepted/running. Once completed, their result and evidence remain immutable through the API. Result review metadata is appended/recorded separately. Current validation may become stale/inconclusive without changing historical outcomes.
 
 
-003_scan_checkpoints.sql adds durable unpublished read checkpoints. 004_project_source_paths.sql distinguishes logical manifest identities from physical evidence directories. Current schema version is 5. Restore accepts versions 1 through 5 into a new destination; startup applies any pending migrations.
+003_scan_checkpoints.sql adds durable unpublished read checkpoints. 004_project_source_paths.sql distinguishes logical manifest identities from physical evidence directories. Current schema version is 6. Restore accepts versions 1 through 6 into a new destination; startup applies any pending migrations.

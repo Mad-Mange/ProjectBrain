@@ -16,8 +16,10 @@ export async function download(path:string,filename:string) {
   const url=URL.createObjectURL(await response.blob()); const a=document.createElement('a'); a.href=url; a.download=filename; a.click(); URL.revokeObjectURL(url);
 }
 export type Evidence={projectId:string;relativePath:string;fileSha256?:string;note?:string;stale?:number};
-export type Knowledge={id:number;title:string;summary:string;body?:string;kind:string;reviewStatus:string;validationStatus:string;intentFlag:string;confidence:string;needsReview:boolean;isVerified:boolean;contentVersion:number;projectId:string|null;tags:string[];evidence:Evidence[];sourceUnavailable?:boolean;capture?:{id:string;originalText:string;sourceUrl:string|null};relations?:{knowledgeId:number;relationType:string}[]};
-export type Recommendation={id:string;recommendation:'approve'|'reject'|'deprecate'|'needs_human';reason:string;checks:string[];submittedBy:string;createdUtc:string};
+export type Knowledge={id:number;title:string;summary:string;body?:string;kind:string;reviewStatus:string;reviewedBy?:'human'|'policy'|null;validationStatus:string;intentFlag:string;confidence:string;needsReview:boolean;isVerified:boolean;contentVersion:number;projectId:string|null;tags:string[];evidence:Evidence[];sourceUnavailable?:boolean;capture?:{id:string;originalText:string;sourceUrl:string|null};relations?:{knowledgeId:number;relationType:string}[]};
+export type Recommendation={id:string;recommendation:'approve'|'reject'|'deprecate'|'needs_human';reason:string;checks:string[];submittedBy:string;createdUtc:string;autoApplyAfterUtc?:string|null};
+export type AutoReview={enabled:boolean;kinds:string[];recommendations:string[];requireEvidence:boolean;delayHours:number;maxPerDay:number;enabledUtc:string|null;contentVersion:number};
+export type AutoReviewed=Knowledge&{decidedUtc:string};
 export type QueueItem=Knowledge&{proposedBy?:string;queueReasons?:string[];recommendation?:Recommendation|null};
 export type Project={id:string;name:string;kind:string;relativePath:string;status:string;revision:number};
 export type Root={id:string;alias:string;availability:string;lastSuccessUtc:string|null;nextScanUtc:string|null;enabled:number;contentVersion:number};

@@ -22,6 +22,8 @@ A normal rescan compares size and timestamp, rehashes critical metadata, and ski
 
 Each indexed file records the extraction parser version. When an upgrade raises it, the next scan re-reads all eligible text once, taking about as long as a full audit. Unchanged hashes produce no change events and no stale evidence. Only projects whose manifest metadata actually changed receive one new profile revision; human-reviewed profiles are never overwritten. Parser version 2 strips a leading UTF-8 byte order mark, which earlier made many Visual Studio `.csproj` files and some JSON manifests appear malformed.
 
+When a project's files are gone after a complete scan, the project is marked missing. Its draft profile leaves the Review Queue, because there is nothing left to check. The profile itself is kept. Profiles you have reviewed, tested or flagged stay in the queue.
+
 ## Backup
 
 Use **Settings → Download database backup** or POST /api/v1/backups. This uses SQLite's online backup API, including WAL-visible data, and returns a generated ID, SHA-256 and download URL. GET /api/v1/backups/{id} requires authentication. Backups are stored beneath the data volume, never in the scanned root. Keep an off-machine copy according to your own retention policy; automatic backup rotation is not implemented.

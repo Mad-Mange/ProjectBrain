@@ -55,6 +55,14 @@ public sealed class HttpTests : IDisposable
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         response = await client.PostAsJsonAsync("/api/v1/knowledge/review-recommendations/decide", new { action = "confirm", recommendationIds = new[] { "any" } });
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var rule = new { enabled = true, kinds = new[] { "lesson_learned" }, recommendations = new[] { "approve" }, requireEvidence = false, delayHours = 1, maxPerDay = 50, contentVersion = 1 };
+        response = await client.PatchAsJsonAsync("/api/v1/settings/auto-review", rule);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.False((await client.GetFromJsonAsync<JsonElement>("/api/v1/settings/auto-review")).GetProperty("enabled").GetBoolean());
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", HumanToken);
+        response = await client.PatchAsJsonAsync("/api/v1/settings/auto-review", rule);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode); Assert.True((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("enabled").GetBoolean());
+        Assert.Equal(0, (await client.GetFromJsonAsync<JsonElement>("/api/v1/knowledge/auto-reviewed")).GetArrayLength());
     }
     [Fact]
     public async Task CaptureRoundtripAndUnknownVerificationFieldRejected()

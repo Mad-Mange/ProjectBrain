@@ -12,6 +12,9 @@ public static partial class Rules
     public static readonly string[] Validations = ["untested", "planned", "running", "passed", "failed", "inconclusive", "stale"];
     public static readonly string[] Outcomes = ["passed", "failed", "inconclusive"];
     public static readonly string[] Recommendations = ["approve", "reject", "deprecate", "needs_human"];
+    // The only kinds and recommendations the owner's auto-review rule may act on.
+    public static readonly string[] AutoReviewKinds = ["idea", "best_practice", "lesson_learned", "reusable_solution"];
+    public static readonly string[] AutoReviewRecommendations = ["approve", "reject", "deprecate"];
     public static string Choice(string value, string[] allowed) => allowed.Contains(value) ? value : throw new DomainException("Invalid enum value.");
     public static string Required(string? value, int max = 65536)
     {
@@ -54,3 +57,4 @@ public record ScanSettings(double IntervalHours = 6, int AuditDays = 7, bool Pau
 public record ResolveValidationRequest(long ContentVersion, string ExperimentId, string Reason, bool EvidenceChecked);
 public record RecommendationRequest(long KnowledgeId, long ContentVersion, string Recommendation, string Reason, string ClientRecommendationId, string[]? Checks = null);
 public record RecommendationDecisionRequest(string Action, string[] RecommendationIds);
+public record AutoReviewSettings(bool Enabled = false, string[]? Kinds = null, string[]? Recommendations = null, bool RequireEvidence = true, int DelayHours = 24, int MaxPerDay = 10, string? EnabledUtc = null, long ContentVersion = 1);

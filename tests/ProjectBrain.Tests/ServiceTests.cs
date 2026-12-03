@@ -194,6 +194,113 @@ public sealed class ServiceTests
         Assert.Equal(2L, c.Scalar("SELECT count(*) FROM audit WHERE action='review_from_recommendation' AND actor='human'"));
         Assert.Equal(2L, c.Scalar("SELECT count(*) FROM knowledge_reviews WHERE actor='human'"));
     }
+    [Fact]
+    public async Task MissingProjectDraftProfileLeavesQueueButReviewedOneStays()
+    {
+        using var w = new TestWorkspace(); w.File("Gone/a.cs", "class A {}"); w.File("Read/a.cs", "class B {}"); w.File("Wanted/a.cs", "class C {}"); w.File("Stay/a.cs", "class D {}"); var root = w.Root(); await w.Scan(root);
+        using var c = w.Db.Open(); long Profile(string name) => Convert.ToInt64(c.Scalar("SELECT k.id FROM knowledge_items k JOIN projects p ON p.id=k.project_id WHERE p.name=$name AND k.kind='project_profile'", ("name", name)));
+        var (gone, read, wanted) = (Profile("Gone"), Profile("Read"), Profile("Wanted"));
+        w.Knowledge.Review(read, new DecisionRequest(1, "approved", "Useful profile"), "approve-read"); w.Knowledge.Intent(wanted, new IntentRequest(1, "explore"), "flag-wanted");
+        foreach (var name in new[] { "Gone", "Read", "Wanted" }) Directory.Delete(Path.Combine(w.Sources, name), true);
+        Assert.Equal("succeeded", (await w.Scan(root)).GetProperty("status").GetString());
+        Assert.Equal(new[] { read, wanted }, QueueIds(w).Order().ToArray());
+        Assert.Equal("draft", w.Item(gone).GetProperty("reviewStatus").GetString()); Assert.Equal("missing", w.Item(gone).GetProperty("sourceProjects")[0].GetProperty("status").GetString());
+        Assert.Equal("knowledge:" + gone, Assert.Single(c.Rows("SELECT entity_id FROM audit WHERE action='clear_missing_profile_flag' AND actor='scanner'")).S("entity_id"));
+        w.File("Gone/a.cs", "class A { int Back; }"); await w.Scan(root);
+        Assert.Contains("int Back", w.Item(gone).GetProperty("body").GetString()); Assert.DoesNotContain(gone, QueueIds(w));
+    }
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Utc { get; set; } = new(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Utc;
+    }
+    // Proposals, recommendations and the rule share one controllable clock.
+    private sealed class AutoReviewFixture : IDisposable
+    {
+        public TestWorkspace W { get; } = new(); public Clock Clock { get; } = new(); public KnowledgeService Knowledge { get; }
+        public string Project { get; }
+        private int keys;
+        public AutoReviewFixture()
+        {
+            W.File("App/proof.md", "# Proof"); W.Scan(W.Root()).GetAwaiter().GetResult(); using var c = W.Db.Open(); Project = c.One("SELECT id FROM projects").S("id"); Knowledge = new KnowledgeService(W.Db, Clock);
+        }
+        public long Propose(bool evidence = true, string kind = "lesson_learned") => TestWorkspace.Json(Knowledge.Propose(new ProposalRequest(kind, "Lesson", "Summary", "Body", "p" + ++keys, Evidence: evidence ? [new Evidence(Project, "proof.md")] : null))).GetProperty("knowledgeId").GetInt64();
+        public JsonElement Recommend(long id, string recommendation = "approve") => TestWorkspace.Json(Knowledge.ProposeRecommendation(new RecommendationRequest(id, W.Item(id).GetProperty("contentVersion").GetInt64(), recommendation, "Checked reason", "r" + ++keys)));
+        public void Rule(AutoReviewSettings rule) => Knowledge.SetAutoReview(rule with { ContentVersion = Knowledge.AutoReview().ContentVersion }, "rule" + ++keys);
+        public string Status(long id) => W.Item(id).GetProperty("reviewStatus").GetString()!;
+        public void Hours(double hours) => Clock.Utc = Clock.Utc.AddHours(hours);
+        public void Dispose() => W.Dispose();
+    }
+    private static readonly AutoReviewSettings Lessons = new(true, ["lesson_learned"], ["approve", "reject"]);
+    [Fact]
+    public void AutoReviewIsOffByDefaultAndAppliesOnlyAfterWaitingTime()
+    {
+        using var f = new AutoReviewFixture(); var early = f.Propose(); f.Hours(2);
+        Assert.False(f.Knowledge.AutoReview().Enabled); Assert.True(f.Recommend(early).GetProperty("requiresHumanConfirmation").GetBoolean());
+        f.Hours(200); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.Equal("proposed", f.Status(early));
+        f.Rule(Lessons); var id = f.Propose(); var rejected = f.Propose(evidence: false); f.Hours(2);
+        var recommended = f.Recommend(id); f.Recommend(rejected, "reject");
+        Assert.False(recommended.GetProperty("requiresHumanConfirmation").GetBoolean()); Assert.False(recommended.GetProperty("applied").GetBoolean());
+        f.Hours(23.9); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.Equal("proposed", f.Status(id));
+        f.Hours(0.2); Assert.Equal(2, f.Knowledge.ApplyAutoReviews()); Assert.Equal(0, f.Knowledge.ApplyAutoReviews());
+        Assert.Equal("approved", f.Status(id)); Assert.Equal("rejected", f.Status(rejected));
+        // A recommendation made before the rule was switched on stays with the human.
+        Assert.Equal("proposed", f.Status(early));
+        var item = f.W.Item(id); Assert.Equal("policy", item.GetProperty("reviewedBy").GetString()); Assert.Equal("untested", item.GetProperty("validationStatus").GetString()); Assert.False(item.GetProperty("isVerified").GetBoolean());
+        using var c = f.W.Db.Open();
+        Assert.Equal(2L, c.Scalar("SELECT count(*) FROM audit WHERE action='review_from_policy' AND actor='policy'")); Assert.Equal(0L, c.Scalar("SELECT count(*) FROM knowledge_reviews WHERE actor='human'"));
+        Assert.Equal(2, TestWorkspace.Json(f.Knowledge.AutoReviewed()).GetArrayLength());
+        f.Knowledge.Review(id, new DecisionRequest(item.GetProperty("contentVersion").GetInt64(), "rejected", "Wrong after all"), "undo");
+        Assert.Equal("rejected", f.Status(id)); Assert.Equal("human", f.W.Item(id).GetProperty("reviewedBy").GetString()); Assert.Equal(1, TestWorkspace.Json(f.Knowledge.AutoReviewed()).GetArrayLength());
+    }
+    [Fact]
+    public async Task AutoReviewLeavesEverythingElseToTheHuman()
+    {
+        using var f = new AutoReviewFixture(); f.Rule(Lessons); using var c = f.W.Db.Open();
+        var names = new Dictionary<string, long> { ["noEvidence"] = f.Propose(evidence: false), ["otherKind"] = f.Propose(kind: "best_practice"), ["needsHuman"] = f.Propose(), ["otherRecommendation"] = f.Propose(), ["edited"] = f.Propose(), ["dismissed"] = f.Propose(), ["human"] = f.Propose(), ["tested"] = f.Propose(), ["flagged"] = f.Propose() };
+        f.Hours(2); var sameSession = f.Propose(); f.Hours(0.5); names["sameSession"] = sameSession;
+        c.Exec("UPDATE knowledge_items SET proposed_by='human' WHERE id=$id", ("id", names["human"])); c.Exec("UPDATE knowledge_items SET validation_status='failed' WHERE id=$id", ("id", names["tested"])); c.Exec("UPDATE knowledge_items SET needs_recheck=1 WHERE id=$id", ("id", names["flagged"]));
+        foreach (var (name, id) in names)
+        {
+            var recommended = f.Recommend(id, name switch { "needsHuman" => "needs_human", "otherRecommendation" => "deprecate", _ => "approve" });
+            if (name == "dismissed") f.Knowledge.DecideRecommendations(new RecommendationDecisionRequest("dismiss", [recommended.GetProperty("recommendationId").GetString()!]), "dismiss");
+        }
+        f.Knowledge.Intent(names["edited"], new IntentRequest(1, "explore"), "bump");
+        f.Hours(100); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.All(names.Values, id => Assert.Equal("proposed", f.Status(id)));
+        // Evidence that changes during the waiting time also stops the rule.
+        var changed = f.Propose(); f.Hours(2); f.Recommend(changed); f.W.File("App/proof.md", "# Changed proof"); await f.W.Scan(f.W.Root());
+        f.Hours(100); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.Equal("proposed", f.Status(changed));
+    }
+    [Fact]
+    public void AutoReviewDailyLimitOffSwitchAndValidation()
+    {
+        using var f = new AutoReviewFixture(); f.Rule(Lessons with { MaxPerDay = 2 }); var ids = new[] { f.Propose(), f.Propose(), f.Propose() }; f.Hours(2);
+        foreach (var id in ids) f.Recommend(id);
+        f.Hours(25); Assert.Equal(2, f.Knowledge.ApplyAutoReviews()); f.Hours(23); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.Equal("proposed", f.Status(ids[2]));
+        f.Rule(Lessons with { Enabled = false }); f.Hours(50); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.Null(f.Knowledge.AutoReview().EnabledUtc);
+        var whileOff = f.Propose(); f.Hours(2); Assert.True(f.Recommend(whileOff).GetProperty("requiresHumanConfirmation").GetBoolean());
+        // Switching it on again never reaches back.
+        f.Rule(Lessons); f.Hours(50); Assert.Equal(0, f.Knowledge.ApplyAutoReviews()); Assert.Equal("proposed", f.Status(ids[2]));
+        foreach (var bad in new[] { Lessons with { Kinds = [] }, Lessons with { Recommendations = [] }, Lessons with { Kinds = ["project_profile"] }, Lessons with { Recommendations = ["needs_human"] }, Lessons with { DelayHours = 0 }, Lessons with { MaxPerDay = 51 } }) Assert.Throws<DomainException>(() => f.Rule(bad));
+        Assert.Equal(409, Assert.Throws<DomainException>(() => f.Knowledge.SetAutoReview(Lessons with { ContentVersion = 1 }, "old")).Status);
+    }
+    [Fact]
+    public async Task PolicyApprovalNeverCompletesTestedAndWorks()
+    {
+        using var f = new AutoReviewFixture(); f.W.File("App/results.txt", "PASS"); await f.W.Scan(f.W.Root()); f.Rule(Lessons); var id = f.Propose(); f.Hours(2); f.Recommend(id); f.Hours(25); Assert.Equal(1, f.Knowledge.ApplyAutoReviews());
+        long Version() => f.W.Item(id).GetProperty("contentVersion").GetInt64();
+        var run = TestWorkspace.Json(f.Knowledge.Plan(id, new PlanRequest(Version(), "It works", "PASS"), "plan")).GetProperty("experimentId").GetString()!;
+        var result = TestWorkspace.Json(f.Knowledge.ProposeResult(run, new ResultRequest("passed", "PASS", [new Evidence(f.Project, "results.txt")], "result"), "agent")).GetProperty("proposalId").GetString()!;
+        f.Knowledge.ReviewResult(run, new ResultReviewRequest(1, result, "accept", "Inspected", true), "accept");
+        Assert.Equal("passed", f.W.Item(id).GetProperty("validationStatus").GetString()); Assert.False(f.W.Item(id).GetProperty("isVerified").GetBoolean());
+        f.Knowledge.Review(id, new DecisionRequest(Version(), "approved", "Read by a human"), "human-approve"); Assert.True(f.W.Item(id).GetProperty("isVerified").GetBoolean());
+    }
+    [Fact]
+    public void QueueShowsMoreThanFiftyItems()
+    {
+        using var w = new TestWorkspace(); for (var i = 0; i < 60; i++) w.Knowledge.Propose(new ProposalRequest("lesson_learned", "Lesson " + i, "Summary", "Body", "many-" + i));
+        Assert.Equal(60, TestWorkspace.Json(w.Knowledge.ReviewQueue(KnowledgeService.MaxQueue)).GetArrayLength());
+    }
     private static long[] QueueIds(TestWorkspace w, bool onlyUnrecommended = false) => TestWorkspace.Json(w.Knowledge.ReviewQueue(50, onlyUnrecommended)).EnumerateArray().Select(e => e.GetProperty("id").GetInt64()).ToArray();
     [Fact]
     public async Task EvidenceTraversalSecretsAndBinaryExecutionAreBlocked()

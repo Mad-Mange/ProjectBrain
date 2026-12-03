@@ -12,7 +12,7 @@ When considering experiments, use list_try_next. Agree on success criteria and s
 
 After solving a substantial reusable problem, propose_knowledge with concise context, limitations, indexed evidence and a fresh clientProposalId. Reuse that ID for retries of the identical submission. Do not self-approve.
 
-Only when the user asks for a review-queue pass: use list_review_queue, inspect each item's evidence, and submit propose_review_recommendation with the current contentVersion. Recommendations are advisory; a human confirms them. Do not recommend on items you proposed in the same session. Use needs_human when evidence is missing, contradictory or claims test results.
+Only when the user asks for a review-queue pass: use list_review_queue, inspect each item's evidence, and submit propose_review_recommendation with the current contentVersion. Recommendations are advisory: a human confirms them, or a rule the owner switched on applies them later. reviewedBy=policy means that no human has read the item. Do not recommend on items you proposed in the same session. Use needs_human when evidence is missing, contradictory or claims test results.
 
 Submit experimental observations with propose_experiment_result against a human-accepted plan. Tests run in the explicitly authorized active project, not through the scanner. A human must check and accept the evidence. Never describe a pending proposal as Tested & Works.
 

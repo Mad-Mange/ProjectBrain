@@ -304,6 +304,7 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
                     var profile = JsonSerializer.Serialize(new { summary = "Project files are absent after a complete traversal. Historical snapshots and knowledge are retained.", components = Array.Empty<object>(), folders = Array.Empty<string>(), fileCount = 0, observedUtc = Now }, Rules.Json);
                     c.Exec("UPDATE projects SET status='missing',revision=$revision,profile_json=$profile,analysis_due=1,updated_utc=$now WHERE id=$id", ("id", p.S("id")), ("revision", revision), ("profile", profile), ("now", Now));
                     c.Exec("INSERT INTO project_revisions(project_id,scan_job_id,revision,classification,profile_json,created_utc) VALUES($project,$job,$revision,'unknown',$profile,$now)", ("project", p.S("id")), ("job", job.S("id")), ("revision", revision), ("profile", profile), ("now", Now));
+                    ClearMissingProfileFlag(c, p.S("id"));
                 }
             }
             c.Exec("UPDATE scan_roots SET availability='available',last_success_utc=$now,last_audit_utc=CASE WHEN $audit=1 THEN $now ELSE last_audit_utc END WHERE id=$id", ("id", root.S("id")), ("now", Now), ("audit", job.S("mode") == "full_audit" ? 1 : 0));
@@ -327,6 +328,15 @@ public sealed class ScanEngine(Database db, ProjectService projects, TimeProvide
         {
             c.Exec("UPDATE knowledge_items SET needs_review=1,needs_recheck=1,validation_status=CASE WHEN validation_status='passed' THEN 'stale' ELSE validation_status END,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", row.L("knowledge_id")), ("now", Now));
             db.Audit(c, "knowledge:" + row.L("knowledge_id"), "scanner", "evidence_stale", null, new { projectId = project, relativePath = path });
+        }
+    }
+    // The scanner's own unreviewed draft has no source left to check, so it must not wait for a human. Nothing is deleted or decided.
+    private void ClearMissingProfileFlag(SqliteConnection c, string project)
+    {
+        foreach (var draft in c.Rows("SELECT id,needs_review,needs_recheck FROM knowledge_items WHERE project_id=$project AND kind='project_profile' AND proposed_by='scanner' AND review_status='draft' AND validation_status='untested' AND intent_flag='none' AND (needs_review=1 OR needs_recheck=1)", ("project", project)))
+        {
+            c.Exec("UPDATE knowledge_items SET needs_review=0,needs_recheck=0,content_version=content_version+1,updated_utc=$now WHERE id=$id", ("id", draft.L("id")), ("now", Now));
+            db.Audit(c, "knowledge:" + draft.L("id"), "scanner", "clear_missing_profile_flag", draft, new { needsReview = 0, needsRecheck = 0 }, "The project is missing and its draft profile was never reviewed.");
         }
     }
     private void ProfileKnowledge(SqliteConnection c, string project, string name, string kind, Observation[] files, string profile)

@@ -7,7 +7,7 @@ namespace ProjectBrain.Infrastructure;
 
 public sealed class Database
 {
-    public const int SchemaVersion = 5;
+    public const int SchemaVersion = 6;
     public string Path { get; }
     public object Gate { get; } = new();
     public Database(string path) { Path = System.IO.Path.GetFullPath(path); Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!); }
